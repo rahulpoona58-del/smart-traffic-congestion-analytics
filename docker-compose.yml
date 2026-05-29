@@ -1,0 +1,85 @@
+version: "3.8"
+
+services:
+  # 1. PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: traffic_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: traffic
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d traffic"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: traffic_redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 3. Python Flask Backend API & AI Engines
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: traffic_backend
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/traffic
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: super-secret-traffic-key-change-in-prod
+      JWT_SECRET_KEY: jwt-secret-key-traffic-token
+      SIMULATION_MODE: "True"
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./backend:/app
+      - ./ai_models:/app/ai_models
+      - uploads:/app/uploads
+      - reports:/app/reports
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # 4. React Vite Frontend Client
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: traffic_frontend
+    environment:
+      VITE_API_URL: http://localhost:5000
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules # Prevents local node_modules from overwriting container
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    driver: local
+  uploads:
+    driver: local
+  reports:
+    driver: local
