@@ -143,22 +143,34 @@ class DatabaseManager:
         else:
             print(f"Warning: Schema file not found at {schema_path}")
 
-        # 2. Check and Seed default owner
-        check_owner = self.execute_query("SELECT id FROM users WHERE role = 'owner'", fetch=True)
+        # 2. Database connection verification and legacy profile purge
+        print("[DB] Verifying database connection pool and users table...")
+        self.execute_non_query(
+            "DELETE FROM users WHERE email IN (%s, %s, %s, %s)",
+            ("admin@traffic.control", "operator@traffic.control", "admin@example.com", "operator@example.com")
+        )
+        print("[DB] Legacy demo profiles purged successfully from PostgreSQL.")
+
+        # Check and seed owner account automatically if it does not exist
+        print(f"[DB] Checking if OWNER account ({Config.OWNER_EMAIL}) exists in database...")
+        check_owner = self.execute_query("SELECT id FROM users WHERE email = %s", (Config.OWNER_EMAIL,), fetch=True)
         if not check_owner:
-            print("System OWNER profile not found. Initializing Owner registry...")
-            # Clear legacy accounts
-            self.execute_non_query("DELETE FROM users")
-            
+            print(f"[DB] OWNER account not found. Automatically seeding {Config.OWNER_EMAIL}...")
             # Hash password using bcrypt
             owner_pw_hash = bcrypt.hashpw(Config.OWNER_PASSWORD.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-            
             # Insert Owner
             self.execute_non_query(
                 "INSERT INTO users (email, password_hash, name, role) VALUES (%s, %s, %s, %s)",
                 (Config.OWNER_EMAIL, owner_pw_hash, "System Owner", "owner")
             )
-            print(f"System OWNER account seeded successfully ({Config.OWNER_EMAIL}).")
+            print(f"[DB] OWNER account seeded successfully ({Config.OWNER_EMAIL}).")
+        
+        # Verify owner record exists in database
+        verify_owner = self.execute_query("SELECT email, role FROM users WHERE email = %s", (Config.OWNER_EMAIL,), fetch=True)
+        if verify_owner:
+            print(f"[DB] Verified: OWNER record exists in database. Email: {verify_owner[0][0]}, Role: {verify_owner[0][1]}.")
+        else:
+            print("[DB] CRITICAL error: OWNER record could not be found or seeded!")
         
         # 3. Check and Seed other database entities
         cameras = self.execute_query("SELECT id FROM cameras LIMIT 1", fetch=True)

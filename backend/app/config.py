@@ -10,8 +10,8 @@ class Config:
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=8)
     
     # Owner Configuration Credentials
-    OWNER_EMAIL = os.environ.get("OWNER_EMAIL", "owner@traffic.control")
-    OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "Owner@123")
+    OWNER_EMAIL = os.environ.get("OWNER_EMAIL", "rahulpoona58@gmail.com")
+    OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "Rahul@123")
     
     # Database URL (Defaults to Docker Compose PG connection)
     DATABASE_URL = os.environ.get(
@@ -31,6 +31,17 @@ class Config:
     
     # Simulation Toggle: False means it will try to use YOLO/PyTorch models
     SIMULATION_MODE = os.environ.get("SIMULATION_MODE", "True").lower() in ("true", "1", "yes")
+
+    # Configurable PCU (Passenger Car Unit) Weights
+    PCU_WEIGHTS = {
+        "car": float(os.environ.get("PCU_WEIGHT_CAR", 1.0)),
+        "bike": float(os.environ.get("PCU_WEIGHT_BIKE", 0.5)),
+        "motorcycle": float(os.environ.get("PCU_WEIGHT_MOTORCYCLE", 0.5)),
+        "rickshaw": float(os.environ.get("PCU_WEIGHT_RICKSHAW", 1.0)),
+        "auto_rickshaw": float(os.environ.get("PCU_WEIGHT_RICKSHAW", 1.0)),
+        "bus": float(os.environ.get("PCU_WEIGHT_BUS", 3.0)),
+        "truck": float(os.environ.get("PCU_WEIGHT_TRUCK", 3.0))
+    }
 
     @staticmethod
     def init_app(app):

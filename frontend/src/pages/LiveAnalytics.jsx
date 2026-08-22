@@ -13,9 +13,13 @@ import {
   Sliders
 } from 'lucide-react';
 
-const LiveAnalytics = () => {
+const LiveAnalytics = ({ selectedCameraId: propSelectedCameraId, setSelectedCameraId: propSetSelectedCameraId }) => {
   const [cameras, setCameras] = useState([]);
-  const [selectedCameraId, setSelectedCameraId] = useState(null);
+  const [localSelectedCameraId, setLocalSelectedCameraId] = useState(null);
+  
+  const selectedCameraId = propSelectedCameraId || localSelectedCameraId;
+  const setSelectedCameraId = propSetSelectedCameraId || setLocalSelectedCameraId;
+  
   const [liveData, setLiveData] = useState(null);
   const [viewMode, setViewMode] = useState('yolo'); // 'yolo' or 'heatmap'
   const [loading, setLoading] = useState(true);
@@ -33,7 +37,7 @@ const LiveAnalytics = () => {
       .then(res => {
         const active = res.data.filter(c => c.status === 'active');
         setCameras(active);
-        if (active.length > 0) {
+        if (active.length > 0 && !selectedCameraId) {
           setSelectedCameraId(active[0].id);
         }
         setLoading(false);
@@ -127,7 +131,7 @@ const LiveAnalytics = () => {
     <div className="space-y-6">
       
       {/* 1. Camera Selector Tab Row */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-brand-border/10 pb-5">
+      <div className="flex flex-col gap-4 border-b border-brand-border/10 pb-5">
         <div className="flex items-center gap-3">
           <Tv2 className="text-indigo-400" />
           <div>
@@ -136,11 +140,14 @@ const LiveAnalytics = () => {
           </div>
         </div>
 
-        <div className="flex gap-2">
+        <div className="CameraLocationContainer flex flex-wrap gap-2 pr-2">
           {cameras.map((c) => (
             <button
               key={c.id}
-              onClick={() => setSelectedCameraId(c.id)}
+              onClick={(e) => {
+                e.preventDefault();
+                setSelectedCameraId(c.id);
+              }}
               className={`
                 px-4 py-2 rounded-xl text-xs font-semibold border transition-all duration-200 flex items-center gap-2
                 ${selectedCameraId === c.id 
@@ -172,9 +179,14 @@ const LiveAnalytics = () => {
               
               {/* Top Stream Control Bar */}
               <div className="px-5 py-3.5 bg-slate-950/60 border-b border-brand-border/10 flex justify-between items-center z-10">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
                   <span className="text-xs font-bold text-slate-200 tracking-wider">LIVE NODE CAM-0{selectedCameraId}</span>
+                  {liveData?.is_simulated && (
+                    <span className="ml-2 px-2 py-0.5 rounded bg-yellow-500/25 text-yellow-500 border border-yellow-500/30 text-[9px] font-extrabold tracking-wider uppercase animate-pulse">
+                      SIMULATION MODE
+                    </span>
+                  )}
                 </div>
                 
                 {/* View Mode Toggle */}

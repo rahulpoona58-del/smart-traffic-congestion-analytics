@@ -58,6 +58,12 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # 4. React Vite Frontend Client
   frontend:
@@ -73,7 +79,8 @@ services:
       - ./frontend:/app
       - /app/node_modules # Prevents local node_modules from overwriting container
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

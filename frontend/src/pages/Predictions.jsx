@@ -176,9 +176,15 @@ const Predictions = () => {
                 <h2 className="text-md font-bold text-white leading-none">Surveillance Forecast Timeline</h2>
                 <span className="text-xs text-slate-400 mt-1 block">Smooth transition from actual historical densities to neural network forecasts</span>
               </div>
-              <span className="px-3 py-1 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 font-extrabold text-[10px] uppercase tracking-wider">
-                LSTM active
-              </span>
+              {forecastData?.forecasts?.some(f => f.model_type === 'DiurnalCyclicalFallback') ? (
+                <span className="px-3 py-1 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-500 font-extrabold text-[10px] uppercase tracking-wider animate-pulse">
+                  ⚠️ Fallback Active
+                </span>
+              ) : (
+                <span className="px-3 py-1 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 font-extrabold text-[10px] uppercase tracking-wider">
+                  LSTM active
+                </span>
+              )}
             </div>
             
             <div className="flex-1 w-full text-xs font-semibold">
@@ -287,7 +293,7 @@ const Predictions = () => {
 
       {/* 3. Horizon prediction details list cards */}
       {forecastData && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-5">
           {forecastData.forecasts.map((f) => {
             const levelColors = {
               low: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
@@ -296,11 +302,14 @@ const Predictions = () => {
               critical: 'text-rose-400 bg-rose-500/10 border-rose-500/20 animate-pulse'
             };
             const levelClass = levelColors[f.predicted_congestion_level] || 'text-slate-400 bg-slate-900';
+            const isFallback = f.model_type === 'DiurnalCyclicalFallback';
 
             return (
               <div key={f.time_horizon_mins} className="glass-panel p-5 rounded-2xl border border-white/5 flex items-center justify-between group glass-panel-hover">
                 <div className="space-y-1.5">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">Forecast Horizon</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block">
+                    Forecast Horizon {isFallback && <span className="text-amber-500 font-extrabold ml-1">[FALLBACK]</span>}
+                  </span>
                   <div className="flex items-center gap-2 text-md font-bold text-white">
                     <span>In +{f.time_horizon_mins} minutes</span>
                     <ArrowRight size={12} className="text-slate-500 group-hover:translate-x-1 transition-transform" />

@@ -1,5 +1,6 @@
 import time
 import math
+import random
 import numpy as np
 
 try:
@@ -134,7 +135,7 @@ class LSTMPredictor:
 
                     # Apply smoothing bounds
                     pred_val = max(5.0, min(99.5, pred_val))
-                    return self._map_to_response(pred_val)
+                    return self._map_to_response(pred_val, model_type="PyTorchLSTM")
             except Exception as e:
                 print(f"LSTM prediction failed: {e}. Falling back to simulation.")
 
@@ -158,7 +159,7 @@ class LSTMPredictor:
         if camera_id == 1: cam_factor = 1.1   # MG Road
         elif camera_id == 2: cam_factor = 1.3  # Silk Board (heavy traffic)
         elif camera_id == 3: cam_factor = 0.9  # Highway
-
+ 
         diurnal_density = diurnal_factor * 100.0 * cam_factor
         
         # Temporal extrapolation: blend current density with diurnal expectation
@@ -171,9 +172,9 @@ class LSTMPredictor:
         noise = (random.random() - 0.5) * 6.0
         
         final_prediction = max(5.0, min(99.8, predicted_val + noise))
-        return self._map_to_response(final_prediction)
+        return self._map_to_response(final_prediction, model_type="DiurnalCyclicalFallback")
 
-    def _map_to_response(self, density_score):
+    def _map_to_response(self, density_score, model_type="DiurnalCyclicalFallback"):
         if density_score < 30.0:
             level = "low"
         elif density_score < 60.0:
@@ -185,5 +186,6 @@ class LSTMPredictor:
             
         return {
             "predicted_density": round(density_score, 2),
-            "predicted_congestion_level": level
+            "predicted_congestion_level": level,
+            "model_type": model_type
         }

@@ -132,13 +132,15 @@ class YOLODetector:
         # If frame is a path
         if cv2 is not None and isinstance(frame_or_path, str):
             frame = cv2.imread(frame_or_path)
-        elif cv2 is not None:
+            if frame is None:
+                frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        elif cv2 is not None and frame_or_path is not None:
             frame = frame_or_path.copy()
         else:
-            # No CV2 installed, mock frame as a dictionary/binary placeholder
+            # No CV2 installed or no frame provided, mock frame as a dictionary/binary placeholder
             frame = np.zeros((480, 640, 3), dtype=np.uint8)
 
-        height, width = frame.shape[:2] if cv2 is not None else (480, 640)
+        height, width = frame.shape[:2] if (cv2 is not None and frame is not None) else (480, 640)
 
         # Base counts on diurnal cycle and camera ID to make each camera distinct
         current_hour = time.localtime().tm_hour

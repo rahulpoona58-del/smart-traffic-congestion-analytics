@@ -22,7 +22,7 @@ def get_forecast(camera_id):
 
     # Fetch recent history (past 3 hours) to build LSTM sequence
     hist_query = """
-        SELECT density_score FROM traffic_data 
+        SELECT congestion_score FROM traffic_data 
         WHERE camera_id = %s AND timestamp >= NOW() - INTERVAL '3 hours'
         ORDER BY timestamp ASC
     """
@@ -30,7 +30,7 @@ def get_forecast(camera_id):
     recent_sequence = [float(r[0]) for r in rows] if rows else []
 
     # Get the absolute current density to serve as forecasting seed
-    curr_query = "SELECT density_score FROM traffic_data WHERE camera_id = %s ORDER BY timestamp DESC LIMIT 1"
+    curr_query = "SELECT congestion_score FROM traffic_data WHERE camera_id = %s ORDER BY timestamp DESC LIMIT 1"
     curr_rows = db.execute_query(curr_query, (camera_id,), fetch=True)
     current_density = float(curr_rows[0][0]) if curr_rows else 35.0
 
@@ -42,9 +42,10 @@ def get_forecast(camera_id):
         padding = [recent_sequence[0]] * (12 - len(recent_sequence))
         recent_sequence = padding + recent_sequence
 
-    # Calculate forecasts using the AI model
+    # Calculate forecasts using the AI model for four horizons: 15m, 30m, 60m, 1440m
     forecasts = []
-    for horizon in [15, 30, 60]:
+    horizons = [15, 30, 60, 1440]
+    for horizon in horizons:
         pred = predictor.predict(recent_sequence, current_density, camera_id, horizon)
         
         # Save prediction to DB
@@ -59,11 +60,10 @@ def get_forecast(camera_id):
         forecasts.append({
             "time_horizon_mins": horizon,
             "predicted_density": pred["predicted_density"],
-            "predicted_congestion_level": pred["predicted_congestion_level"]
+            "predicted_congestion_level": pred["predicted_congestion_level"],
+            "model_type": pred.get("model_type", "DiurnalCyclicalFallback")
         })
 
-    # Pull last few predictions to create a historical validation trend (predicted vs actual)
-    # This allows a gorgeous Recharts plot to display predictions side-by-side!
     return jsonify({
         "camera_id": camera_id,
         "camera_name": camera_name,
@@ -76,7 +76,7 @@ def get_forecast(camera_id):
 @role_required("owner")
 def trigger_training():
     # Gather historical training samples from all cameras
-    query = "SELECT density_score FROM traffic_data ORDER BY timestamp ASC LIMIT 500"
+    query = "SELECT congestion_score FROM traffic_data ORDER BY timestamp ASC LIMIT 500"
     rows = db.execute_query(query, fetch=True)
     
     if not rows or len(rows) < 20:

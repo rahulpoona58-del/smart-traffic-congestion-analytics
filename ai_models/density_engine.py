@@ -4,13 +4,22 @@ class TrafficDensityEngine:
         pcu_weights: Passenger Car Unit weights for standard vehicle types.
         Allows large vehicles (buses/trucks) to weigh heavier on traffic metrics.
         """
-        self.pcu_weights = pcu_weights or {
-            "car": 1.0,
-            "bike": 0.4,
-            "rickshaw": 0.8,
-            "bus": 2.2,
-            "truck": 2.8
-        }
+        if pcu_weights is None:
+            try:
+                from app.config import Config
+                self.pcu_weights = Config.PCU_WEIGHTS
+            except Exception:
+                self.pcu_weights = {
+                    "car": 1.0,
+                    "bike": 0.5,
+                    "motorcycle": 0.5,
+                    "rickshaw": 1.0,
+                    "auto_rickshaw": 1.0,
+                    "bus": 3.0,
+                    "truck": 3.0
+                }
+        else:
+            self.pcu_weights = pcu_weights
         self.default_capacity = default_capacity
 
     def calculate_density(self, vehicle_counts, camera_capacity=None):

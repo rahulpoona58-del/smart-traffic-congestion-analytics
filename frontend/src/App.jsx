@@ -1,12 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Login from './pages/Login';
 import Overview from './pages/Overview';
+import SurveillanceMap from './pages/SurveillanceMap';
+import CameraHealth from './pages/CameraHealth';
 import LiveAnalytics from './pages/LiveAnalytics';
 import CameraManagement from './pages/CameraManagement';
 import Predictions from './pages/Predictions';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
+import IncidentCommand from './pages/IncidentCommand';
+import axiosReal from 'axios';
 
 // Icon library imports from Lucide
 import { 
@@ -20,19 +24,63 @@ import {
   Menu,
   X,
   User,
-  ShieldAlert
+  ShieldAlert,
+  Navigation,
+  Activity,
+  MessageSquare,
+  Send,
+  Sparkles
 } from 'lucide-react';
 
 const DashboardContent = () => {
   const { user, logout, isOwner } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [selectedCameraId, setSelectedCameraId] = useState(null);
+  
+  // AI assistant drawer state
+  const [chatOpen, setChatOpen] = useState(false);
+  const [messages, setMessages] = useState([
+    { role: 'assistant', text: "Hello! I am your conversational **TRAFFIC.AI Command Assistant**. I have live access to the PostgreSQL database. Ask me about bottlenecks, active alerts, average flow speed, or online cameras!" }
+  ]);
+  const [inputMessage, setInputMessage] = useState('');
+  const [chatLoading, setChatLoading] = useState(false);
+  const chatEndRef = useRef(null);
+
+  // Auto-scroll chat history
+  useEffect(() => {
+    if (chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, chatOpen]);
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!inputMessage.trim() || chatLoading) return;
+
+    const userText = inputMessage;
+    setInputMessage('');
+    setMessages(prev => [...prev, { role: 'user', text: userText }]);
+    setChatLoading(true);
+
+    try {
+      const res = await axiosReal.post('/api/assistant/chat', { message: userText });
+      setMessages(prev => [...prev, { role: 'assistant', text: res.data.response }]);
+    } catch (err) {
+      setMessages(prev => [...prev, { role: 'assistant', text: "I encountered an error connecting to the AI traffic analytics pool." }]);
+    } finally {
+      setChatLoading(false);
+    }
+  };
 
   // Render the current tab page dynamically
   const renderActivePage = () => {
     switch (activeTab) {
       case 'overview': return <Overview setActiveTab={setActiveTab} />;
-      case 'live': return <LiveAnalytics />;
+      case 'map': return <SurveillanceMap setActiveTab={setActiveTab} setSelectedCameraId={setSelectedCameraId} />;
+      case 'health': return <CameraHealth />;
+      case 'live': return <LiveAnalytics selectedCameraId={selectedCameraId} setSelectedCameraId={setSelectedCameraId} />;
+      case 'incidents': return <IncidentCommand />;
       case 'cameras': return <CameraManagement />;
       case 'predictions': return <Predictions />;
       case 'reports': return <Reports />;
@@ -41,10 +89,13 @@ const DashboardContent = () => {
     }
   };
 
-  // Restrict core systems to OWNER account
+  // Restrict core database edits to OWNER account
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'map', label: 'Surveillance Map', icon: Navigation },
+    { id: 'health', label: 'Stream Node Health', icon: Activity },
     { id: 'live', label: 'Live Analytics', icon: Tv2 },
+    { id: 'incidents', label: 'Incident Command', icon: ShieldAlert },
     ...(isOwner ? [
       { id: 'cameras', label: 'Cameras', icon: Video },
       { id: 'predictions', label: 'LSTM Predictions', icon: TrendingUp },
@@ -54,7 +105,7 @@ const DashboardContent = () => {
   ];
 
   return (
-    <div className="flex h-screen bg-[#0A0F1D] overflow-hidden text-slate-100 font-sans">
+    <div className="flex h-screen bg-[#0A0F1D] overflow-hidden text-slate-100 font-sans relative">
       
       {/* 1. Mobile Sidebar Overlay */}
       {sidebarOpen && (
@@ -78,7 +129,7 @@ const DashboardContent = () => {
             </span>
             <div>
               <h1 className="text-md font-bold tracking-tight text-white leading-none">TRAFFIC.AI</h1>
-              <span className="text-[10px] text-slate-400 font-medium">CONGESTION CORE v1.0</span>
+              <span className="text-[10px] text-slate-400 font-medium">ENTERPRISE EDITION</span>
             </div>
           </div>
           <button 
@@ -175,6 +226,100 @@ const DashboardContent = () => {
           {renderActivePage()}
         </main>
       </div>
+
+      {/* 4. Floating AI chat bubble */}
+      <button 
+        onClick={() => setChatOpen(true)}
+        className="fixed bottom-6 right-6 z-40 p-4 bg-indigo-600 hover:bg-indigo-500 rounded-full text-white shadow-lg shadow-indigo-600/30 hover:scale-105 transition-all glow-indigo"
+      >
+        <MessageSquare size={20} />
+      </button>
+
+      {/* 5. AI Assistant Side Drawer */}
+      {chatOpen && (
+        <>
+          <div 
+            className="fixed inset-0 z-40 bg-black/45 backdrop-blur-xs"
+            onClick={() => setChatOpen(false)}
+          />
+          <aside className="fixed inset-y-0 right-0 z-50 flex flex-col w-96 bg-[#0E1528] border-l border-brand-border/10 shadow-2xl animate-slide-in">
+            
+            {/* Chat Header */}
+            <div className="flex items-center justify-between h-20 px-6 border-b border-brand-border/10 bg-slate-950/40">
+              <div className="flex items-center gap-2">
+                <span className="p-2 text-indigo-400 bg-indigo-500/10 rounded-lg">
+                  <Sparkles size={16} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-white leading-none">AI Command Assistant</h3>
+                  <span className="text-[10px] text-slate-400">SQL Data-Agent Online</span>
+                </div>
+              </div>
+              
+              <button 
+                onClick={() => setChatOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-900 border border-brand-border/10 text-slate-400 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Messages Stream */}
+            <div className="flex-1 p-6 overflow-y-auto space-y-4 text-xs font-semibold scrollbar-thin">
+              {messages.map((m, idx) => (
+                <div 
+                  key={idx} 
+                  className={`flex flex-col max-w-[85%] ${m.role === 'user' ? 'ml-auto items-end' : 'mr-auto items-start'}`}
+                >
+                  <span className="text-[9px] text-slate-500 uppercase tracking-wider mb-1 block">
+                    {m.role === 'user' ? user?.name.split(' ')[0] : 'Traffic Agent'}
+                  </span>
+                  
+                  <div className={`p-3.5 rounded-2xl border leading-relaxed whitespace-pre-line ${m.role === 'user' ? 'bg-indigo-600 border-indigo-500 text-white rounded-tr-none' : 'bg-slate-900 border-brand-border/10 text-slate-200 rounded-tl-none'}`}>
+                    {m.text}
+                  </div>
+                </div>
+              ))}
+              
+              {chatLoading && (
+                <div className="flex flex-col items-start mr-auto max-w-[85%]">
+                  <span className="text-[9px] text-slate-500 uppercase tracking-wider mb-1 block">Traffic Agent</span>
+                  <div className="p-3.5 rounded-2xl border bg-slate-900 border-brand-border/10 text-slate-400 rounded-tl-none flex items-center gap-2">
+                    <div className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce"></div>
+                    <div className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce [animation-delay:0.2s]"></div>
+                    <div className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce [animation-delay:0.4s]"></div>
+                  </div>
+                </div>
+              )}
+              
+              <div ref={chatEndRef} />
+            </div>
+
+            {/* Input Form Footer */}
+            <form 
+              onSubmit={handleSendMessage}
+              className="p-4 border-t border-brand-border/10 bg-slate-950/20 flex gap-2"
+            >
+              <input
+                type="text"
+                placeholder="Ask about alerts, bottlenecks, flow speed..."
+                value={inputMessage}
+                onChange={(e) => setInputMessage(e.target.value)}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-900 border border-brand-border/10 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
+              />
+              <button 
+                type="submit"
+                disabled={chatLoading}
+                className="p-2.5 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-white shadow shadow-indigo-600/20 disabled:opacity-40"
+              >
+                <Send size={15} />
+              </button>
+            </form>
+
+          </aside>
+        </>
+      )}
+
     </div>
   );
 };

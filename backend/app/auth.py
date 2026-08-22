@@ -44,34 +44,49 @@ def login():
     password = data.get("password")
 
     if not email or not password:
+        print("[AUTH] Login failed: Missing email or password.")
         return jsonify({"msg": "Missing email or password"}), 400
 
     # 1. Validate email format
     email_regex = r'^[\w\.-]+@[\w\.-]+\.\w+$'
     if not re.match(email_regex, email):
+        print(f"[AUTH] Login failed: Invalid email format ({email}).")
         return jsonify({"msg": "Invalid email"}), 400
 
     # 2. Fetch user from database
-    query = "SELECT id, email, password_hash, name, role FROM users WHERE email = %s"
-    rows = db.execute_query(query, (email,), fetch=True)
+    print(f"[AUTH] Connecting to database to fetch user details for email: {email}...")
+    try:
+        query = "SELECT id, email, password_hash, name, role FROM users WHERE email = %s"
+        print(f"[AUTH] Looking up user in database: query='{query}' email='{email}'")
+        rows = db.execute_query(query, (email,), fetch=True)
+    except Exception as db_err:
+        print(f"[AUTH] Database connection or query error during login: {db_err}")
+        return jsonify({"msg": f"Database connection error: {str(db_err)}"}), 500
 
     if not rows:
+        print(f"[AUTH] User lookup failed: User not found with email {email}.")
         return jsonify({"msg": "User not found"}), 404
 
     user_id, user_email, password_hash, name, role = rows[0]
+    print(f"[AUTH] User lookup succeeded: Found user {name} with role {role} and ID {user_id}.")
 
     # 3. Validate password using bcrypt
+    print("[AUTH] Verifying password using bcrypt checkpw...")
     try:
         password_bytes = password.encode('utf-8')
         hash_bytes = password_hash.encode('utf-8')
         
         if not bcrypt.checkpw(password_bytes, hash_bytes):
+            print(f"[AUTH] Password verification failed: Invalid password for user {email}.")
             return jsonify({"msg": "Invalid password"}), 401
     except Exception as e:
-        print(f"Bcrypt validation error: {e}")
+        print(f"[AUTH] Bcrypt validation error: {e}")
         return jsonify({"msg": "Invalid password"}), 401
 
+    print("[AUTH] Password verification succeeded!")
+
     # Create token containing essential profile data
+    print(f"[AUTH] Generating signed JWT access token for user {email}...")
     import json
     identity_str = json.dumps({
         "id": user_id,
@@ -80,6 +95,7 @@ def login():
         "role": role
     })
     access_token = create_access_token(identity=identity_str)
+    print(f"[AUTH] JWT access token successfully generated for user {email}.")
 
     return jsonify({
         "access_token": access_token,

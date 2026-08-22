@@ -8,8 +8,30 @@ cameras_bp = Blueprint("cameras", __name__, url_prefix="/api/cameras")
 @cameras_bp.route("", methods=["GET"])
 @jwt_required()
 def list_cameras():
-    query = "SELECT id, name, location, stream_url, status, latitude, longitude, ip_address, created_at FROM cameras ORDER BY id ASC"
-    rows = db.execute_query(query, fetch=True)
+    zone_filter = request.args.get("zone")
+    
+    # High-performance CTE joining cameras with their latest telemetry records
+    query = """
+        WITH latest_records AS (
+            SELECT DISTINCT ON (camera_id) camera_id, timestamp, vehicle_count, congestion_score
+            FROM traffic_data
+            ORDER BY camera_id, timestamp DESC
+        )
+        SELECT 
+            c.id, c.name, c.location, c.zone, c.stream_url, c.status, c.latitude, c.longitude, c.ip_address, c.uptime,
+            lr.timestamp, lr.vehicle_count, lr.congestion_score
+        FROM cameras c
+        LEFT JOIN latest_records lr ON c.id = lr.camera_id
+    """
+    
+    params = []
+    if zone_filter:
+        query += " WHERE c.zone = %s"
+        params.append(zone_filter)
+        
+    query += " ORDER BY c.id ASC"
+    
+    rows = db.execute_query(query, params, fetch=True)
     
     cameras = []
     for r in rows:
@@ -17,12 +39,17 @@ def list_cameras():
             "id": r[0],
             "name": r[1],
             "location": r[2],
-            "stream_url": r[3],
-            "status": r[4],
-            "latitude": float(r[5]) if r[5] is not None else None,
-            "longitude": float(r[6]) if r[6] is not None else None,
-            "ip_address": r[7],
-            "created_at": r[8].isoformat() if r[8] else None
+            "zone": r[3],
+            "stream_url": r[4],
+            "status": r[5],
+            "latitude": float(r[6]) if r[6] is not None else None,
+            "longitude": float(r[7]) if r[7] is not None else None,
+            "ip_address": r[8],
+            "uptime": float(r[9]) if r[9] is not None else 99.5,
+            "last_activity": r[10].isoformat() if r[10] else None,
+            "vehicle_count": int(r[11]) if r[11] is not None else 0,
+            "congestion_score": float(r[12]) if r[12] is not None else 0.0,
+            "health_status": "online" if r[5] == "active" else "offline"
         })
         
     return jsonify(cameras), 200
@@ -30,7 +57,19 @@ def list_cameras():
 @cameras_bp.route("/<int:camera_id>", methods=["GET"])
 @jwt_required()
 def get_camera(camera_id):
-    query = "SELECT id, name, location, stream_url, status, latitude, longitude, ip_address, created_at FROM cameras WHERE id = %s"
+    query = """
+        WITH latest_records AS (
+            SELECT DISTINCT ON (camera_id) camera_id, timestamp, vehicle_count, congestion_score
+            FROM traffic_data
+            ORDER BY camera_id, timestamp DESC
+        )
+        SELECT 
+            c.id, c.name, c.location, c.zone, c.stream_url, c.status, c.latitude, c.longitude, c.ip_address, c.uptime,
+            lr.timestamp, lr.vehicle_count, lr.congestion_score
+        FROM cameras c
+        LEFT JOIN latest_records lr ON c.id = lr.camera_id
+        WHERE c.id = %s
+    """
     rows = db.execute_query(query, (camera_id,), fetch=True)
     
     if not rows:
@@ -41,12 +80,17 @@ def get_camera(camera_id):
         "id": r[0],
         "name": r[1],
         "location": r[2],
-        "stream_url": r[3],
-        "status": r[4],
-        "latitude": float(r[5]) if r[5] is not None else None,
-        "longitude": float(r[6]) if r[6] is not None else None,
-        "ip_address": r[7],
-        "created_at": r[8].isoformat() if r[8] else None
+        "zone": r[3],
+        "stream_url": r[4],
+        "status": r[5],
+        "latitude": float(r[6]) if r[6] is not None else None,
+        "longitude": float(r[7]) if r[7] is not None else None,
+        "ip_address": r[8],
+        "uptime": float(r[9]) if r[9] is not None else 99.5,
+        "last_activity": r[10].isoformat() if r[10] else None,
+        "vehicle_count": int(r[11]) if r[11] is not None else 0,
+        "congestion_score": float(r[12]) if r[12] is not None else 0.0,
+        "health_status": "online" if r[5] == "active" else "offline"
     }
     
     return jsonify(camera), 200
@@ -58,6 +102,7 @@ def add_camera():
     data = request.get_json() or {}
     name = data.get("name")
     location = data.get("location")
+    zone = data.get("zone", "Central")
     stream_url = data.get("stream_url", "")
     status = data.get("status", "active")
     latitude = data.get("latitude")
@@ -68,10 +113,10 @@ def add_camera():
         return jsonify({"msg": "Missing required fields (name, location)"}), 400
         
     query = """
-        INSERT INTO cameras (name, location, stream_url, status, latitude, longitude, ip_address)
-        VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
+        INSERT INTO cameras (name, location, zone, stream_url, status, latitude, longitude, ip_address)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
     """
-    params = (name, location, stream_url, status, latitude, longitude, ip_address)
+    params = (name, location, zone, stream_url, status, latitude, longitude, ip_address)
     
     try:
         rows = db.execute_query(query, params, fetch=True)
@@ -93,6 +138,7 @@ def update_camera(camera_id):
         
     name = data.get("name")
     location = data.get("location")
+    zone = data.get("zone")
     stream_url = data.get("stream_url")
     status = data.get("status")
     latitude = data.get("latitude")
@@ -104,10 +150,10 @@ def update_camera(camera_id):
 
     query = """
         UPDATE cameras 
-        SET name = %s, location = %s, stream_url = %s, status = %s, latitude = %s, longitude = %s, ip_address = %s
+        SET name = %s, location = %s, zone = %s, stream_url = %s, status = %s, latitude = %s, longitude = %s, ip_address = %s
         WHERE id = %s
     """
-    params = (name, location, stream_url, status, latitude, longitude, ip_address, camera_id)
+    params = (name, location, zone, stream_url, status, latitude, longitude, ip_address, camera_id)
     
     try:
         db.execute_non_query(query, params)

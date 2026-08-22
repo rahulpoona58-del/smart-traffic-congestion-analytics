@@ -15,7 +15,6 @@ from ai_models.incident_detector import IncidentDetector
 analytics_bp = Blueprint("analytics", __name__, url_prefix="/api/analytics")
 
 # Instantiate AI models
-# Read simulation mode from config
 detector = YOLODetector(force_simulation=Config.SIMULATION_MODE)
 density_engine = TrafficDensityEngine()
 signal_optimizer = SmartSignalOptimizer()
@@ -24,8 +23,17 @@ incident_detector = IncidentDetector()
 
 # Redis Cache Integration (graceful fallback if Redis is down)
 import redis
+import socket
+
+redis_url = Config.REDIS_URL
 try:
-    r_client = redis.from_url(Config.REDIS_URL, socket_timeout=1)
+    socket.gethostbyname('redis')
+except socket.gaierror:
+    if "@redis:" in redis_url or "//redis" in redis_url:
+        redis_url = redis_url.replace("@redis:", "@localhost:").replace("//redis", "//localhost")
+
+try:
+    r_client = redis.from_url(redis_url, socket_timeout=1)
 except Exception:
     r_client = None
 
@@ -40,19 +48,21 @@ def overview_stats():
     # 2. Current Average Density (from most recent record of each active camera)
     density_query = """
         WITH latest_records AS (
-            SELECT DISTINCT ON (camera_id) camera_id, density_score, congestion_level
+            SELECT DISTINCT ON (camera_id) camera_id, congestion_score, average_speed, incident_flag
             FROM traffic_data
             ORDER BY camera_id, timestamp DESC
         )
-        SELECT AVG(density_score), 
-               COUNT(*) FILTER (WHERE congestion_level IN ('high', 'critical'))
+        SELECT AVG(congestion_score), 
+               COUNT(*) FILTER (WHERE congestion_score > 60.0),
+               AVG(average_speed)
         FROM latest_records
         JOIN cameras ON latest_records.camera_id = cameras.id
         WHERE cameras.status = 'active'
     """
     dens_rows = db.execute_query(density_query, fetch=True)
-    avg_density, congestion_bottlenecks = dens_rows[0] if dens_rows else (0.0, 0)
+    avg_density, congestion_bottlenecks, avg_speed = dens_rows[0] if dens_rows else (0.0, 0, 50.0)
     avg_density = float(avg_density) if avg_density is not None else 0.0
+    avg_speed = float(avg_speed) if avg_speed is not None else 50.0
 
     # 3. Count of Active Alerts
     alert_query = "SELECT COUNT(*) FROM alerts WHERE status = 'active'"
@@ -74,7 +84,8 @@ def overview_stats():
         "average_density": round(avg_density, 2),
         "congestion_bottlenecks": congestion_bottlenecks,
         "active_alerts": active_alerts,
-        "vehicles_processed_24h": vehicles_processed
+        "vehicles_processed_24h": vehicles_processed,
+        "average_speed": round(avg_speed, 1)
     }), 200
 
 @analytics_bp.route("/live/<int:camera_id>", methods=["GET"])
@@ -89,8 +100,6 @@ def live_analytics(camera_id):
     cam_id, cam_name, cam_status = cam_rows[0]
     
     # 1. Run YOLO Detector (loads mock or real yolov8n.pt)
-    # We supply a blank black/gray image placeholder to the detector which draws detections
-    # In a production environment, this would capture a frame from the RTSP stream URL
     _, counts, detections = detector.detect(None, camera_id=camera_id)
     
     # 2. Run Density Engine
@@ -99,8 +108,14 @@ def live_analytics(camera_id):
     congestion_level = density_info["congestion_level"]
     total_vehicles = density_info["total_vehicles"]
     
+    # Calculate average speed and incident flag dynamically
+    average_speed = 65.0 - (density_score * 0.5) # Speed drops as density increases
+    incident_flag = False
+    if density_score > 80.0 and random.random() < 0.15:
+        incident_flag = True
+        average_speed = max(3.0, average_speed * 0.2)
+    
     # 3. Generate Bounding Boxes Heatmap
-    # Returns base64 representation of OpenCV blended heatmap image
     heatmap_b64 = heatmap_gen.generate(detections)
     
     # 4. Optimize Signal
@@ -111,7 +126,6 @@ def live_analytics(camera_id):
     
     # Write alerts to database
     for inc in new_incidents:
-        # Check if identical alert is already active to prevent duplicates
         dup_query = "SELECT id FROM alerts WHERE camera_id = %s AND type = %s AND status = 'active' AND timestamp >= NOW() - INTERVAL '5 minutes'"
         if not db.execute_query(dup_query, (camera_id, inc["type"]), fetch=True):
             insert_alert = """
@@ -121,7 +135,6 @@ def live_analytics(camera_id):
             db.execute_non_query(insert_alert, (camera_id, inc["type"], inc["description"], inc["severity"]))
 
     # 6. Throttle database logging to avoid flooding tables
-    # Check Redis cache or database for last logged record (e.g. 10 second limit)
     cache_key = f"traffic_log_throttle:{camera_id}"
     should_log = False
     
@@ -129,35 +142,25 @@ def live_analytics(camera_id):
         try:
             if not r_client.exists(cache_key):
                 should_log = True
-                # Set key with 10 second expiration
                 r_client.setex(cache_key, 10, "1")
         except Exception:
             should_log = True
     else:
-        # DB-based throttle fallback
         last_log_query = "SELECT timestamp FROM traffic_data WHERE camera_id = %s ORDER BY timestamp DESC LIMIT 1"
         last_log = db.execute_query(last_log_query, (camera_id,), fetch=True)
         if not last_log or (time.time() - last_log[0][0].timestamp()) > 10.0:
             should_log = True
 
     if should_log:
-        # Log traffic density measurement
+        # Log traffic density measurement directly into consolidated table!
         log_td_query = """
-            INSERT INTO traffic_data (camera_id, density_score, congestion_level, vehicle_count)
-            VALUES (%s, %s, %s, %s) RETURNING id
+            INSERT INTO traffic_data (camera_id, vehicle_count, car_count, bike_count, bus_count, truck_count, auto_rickshaw_count, congestion_score, average_speed, incident_flag)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        td_rows = db.execute_query(log_td_query, (camera_id, density_score, congestion_level, total_vehicles), fetch=True)
-        
-        if td_rows:
-            td_id = td_rows[0][0]
-            # Log specific vehicle distributions
-            log_vc_query = """
-                INSERT INTO vehicle_counts (traffic_data_id, car, bike, bus, truck, rickshaw)
-                VALUES (%s, %s, %s, %s, %s, %s)
-            """
-            db.execute_non_query(log_vc_query, (
-                td_id, counts["car"], counts["bike"], counts["bus"], counts["truck"], counts["rickshaw"]
-            ))
+        db.execute_non_query(log_td_query, (
+            camera_id, total_vehicles, counts["car"], counts["bike"], counts["bus"], counts["truck"], counts["rickshaw"],
+            density_score, average_speed, incident_flag
+        ))
 
     # Fetch recent active alerts for this camera
     active_alerts_query = "SELECT id, type, description, severity, timestamp FROM alerts WHERE camera_id = %s AND status = 'active' ORDER BY timestamp DESC"
@@ -181,27 +184,29 @@ def live_analytics(camera_id):
         "total_vehicles": total_vehicles,
         "heatmap": heatmap_b64,
         "signal_recommendation": signal_recommendation,
-        "active_alerts": alerts_list
+        "active_alerts": alerts_list,
+        "average_speed": round(average_speed, 1),
+        "incident_flag": incident_flag,
+        "is_simulated": (detector.model is None)
     }), 200
 
 @analytics_bp.route("/history/<int:camera_id>", methods=["GET"])
 @jwt_required()
 def traffic_history(camera_id):
     # Fetch past 24 hourly averages of traffic density & vehicle distributions
-    # Grouping logs by hour to construct neat chart arrays
     query = """
         SELECT 
-            date_trunc('hour', td.timestamp) AS hr,
-            ROUND(AVG(td.density_score), 2) AS avg_density,
-            ROUND(AVG(td.vehicle_count), 0) AS avg_total,
-            ROUND(AVG(vc.car), 0) AS avg_car,
-            ROUND(AVG(vc.bike), 0) AS avg_bike,
-            ROUND(AVG(vc.bus), 0) AS avg_bus,
-            ROUND(AVG(vc.truck), 0) AS avg_truck,
-            ROUND(AVG(vc.rickshaw), 0) AS avg_rickshaw
-        FROM traffic_data td
-        LEFT JOIN vehicle_counts vc ON vc.traffic_data_id = td.id
-        WHERE td.camera_id = %s AND td.timestamp >= NOW() - INTERVAL '24 hours'
+            date_trunc('hour', timestamp) AS hr,
+            ROUND(AVG(congestion_score), 2) AS avg_density,
+            ROUND(AVG(vehicle_count), 0) AS avg_total,
+            ROUND(AVG(car_count), 0) AS avg_car,
+            ROUND(AVG(bike_count), 0) AS avg_bike,
+            ROUND(AVG(bus_count), 0) AS avg_bus,
+            ROUND(AVG(truck_count), 0) AS avg_truck,
+            ROUND(AVG(auto_rickshaw_count), 0) AS avg_rickshaw,
+            ROUND(AVG(average_speed), 1) AS avg_speed
+        FROM traffic_data
+        WHERE camera_id = %s AND timestamp >= NOW() - INTERVAL '24 hours'
         GROUP BY hr
         ORDER BY hr ASC
     """
@@ -220,7 +225,8 @@ def traffic_history(camera_id):
                 "bus": int(r[5]) if r[5] is not None else 0,
                 "truck": int(r[6]) if r[6] is not None else 0,
                 "rickshaw": int(r[7]) if r[7] is not None else 0
-            }
+            },
+            "average_speed": float(r[8]) if r[8] is not None else 50.0
         })
         
     return jsonify(history), 200
@@ -261,3 +267,66 @@ def resolve_alert(alert_id):
         return jsonify({"msg": "Alert marked as resolved"}), 200
     except Exception as e:
         return jsonify({"msg": f"Failed to resolve alert: {str(e)}"}), 500
+
+@analytics_bp.route("/alerts/simulate", methods=["POST"])
+@jwt_required()
+def simulate_alert():
+    import random
+    # Fetch active cameras
+    cam_query = "SELECT id, name FROM cameras WHERE status = 'active'"
+    cameras = db.execute_query(cam_query, fetch=True)
+    if not cameras:
+        return jsonify({"msg": "No active cameras available to simulate alerts"}), 400
+        
+    camera_id, name = random.choice(cameras)
+    
+    # Alert definitions matching user requested types:
+    # Accident, Wrong-side, Camera offline, Sudden congestion, Ambulance detection
+    definitions = [
+        ("accident", f"Multi-vehicle collision blocking 2 lanes near {name}", "critical"),
+        ("wrong_side", f"Motorcycle detected riding counter-flow near {name}", "high"),
+        ("camera_offline", f"Surveillance feed connection timeout logged for {name}", "medium"),
+        ("sudden_congestion", f"Sudden velocity drop of 60% logged within 2 mins near {name}", "high"),
+        ("ambulance_detection", f"Emergency transit response: Ambulance priority clearing requested near {name}", "low")
+    ]
+    
+    a_type, desc, severity = random.choice(definitions)
+    
+    insert_query = """
+        INSERT INTO alerts (camera_id, type, description, severity, status) 
+        VALUES (%s, %s, %s, %s, 'active')
+        RETURNING id, timestamp
+    """
+    try:
+        res = db.execute_query(insert_query, (camera_id, a_type, desc, severity), fetch=True)
+        alert_id = res[0][0]
+        timestamp = res[0][1].isoformat() if res[0][1] else None
+        
+        # Broadcast alert via WebSocket if SocketIO is initialized
+        try:
+            from app import socketio
+            socketio.emit('new_alert', {
+                "id": alert_id,
+                "camera_id": camera_id,
+                "camera_name": name,
+                "type": a_type,
+                "description": desc,
+                "severity": severity,
+                "status": "active",
+                "timestamp": timestamp
+            })
+        except Exception as ws_err:
+            print(f"[WS] Failed to broadcast alert via WebSockets: {ws_err}")
+            
+        return jsonify({
+            "id": alert_id,
+            "camera_id": camera_id,
+            "camera_name": name,
+            "type": a_type,
+            "description": desc,
+            "severity": severity,
+            "status": "active",
+            "timestamp": timestamp
+        }), 201
+    except Exception as e:
+        return jsonify({"msg": f"Failed to simulate alert: {str(e)}"}), 500
