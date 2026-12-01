@@ -1,176 +1,246 @@
-import time
+import importlib.util
+import logging
 import math
+import os
 import random
+import time
 import numpy as np
 
-try:
-    import torch
-    import torch.nn as nn
-    import torch.optim as optim
-    HAS_TORCH = True
-except ImportError:
-    torch = None
-    nn = None
-    optim = None
-    HAS_TORCH = False
+logger = logging.getLogger("traffic.ai.lstm")
 
-# Define PyTorch LSTM model if Torch is installed
-if HAS_TORCH:
-    class PyTorchLSTM(nn.Module):
-        def __init__(self, input_size=1, hidden_size=32, num_layers=1, output_size=1):
-            super(PyTorchLSTM, self).__init__()
-            self.hidden_size = hidden_size
-            self.num_layers = num_layers
-            self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first=True)
-            self.fc = nn.Linear(hidden_size, output_size)
+HAS_TORCH = importlib.util.find_spec("torch") is not None
+torch = None
+nn = None
+optim = None
+PyTorchLSTM = None
 
-        def forward(self, x):
-            # Initialise hidden and cell states
-            h0 = torch.zeros(self.num_layers, x.size(0), self.hidden_size).to(x.device)
-            c0 = torch.zeros(self.num_layers, x.size(0), self.hidden_size).to(x.device)
-            
-            # Forward propagate LSTM
-            out, _ = self.lstm(x, (h0, c0))
-            # Decode the hidden state of the last time step
-            out = self.fc(out[:, -1, :])
-            return out
+
+def _ensure_torch_loaded():
+    global torch, nn, optim, PyTorchLSTM, HAS_TORCH
+    if PyTorchLSTM is not None:
+        return True
+    try:
+        import torch as _torch
+        import torch.nn as _nn
+        import torch.optim as _optim
+
+        torch = _torch
+        nn = _nn
+        optim = _optim
+        HAS_TORCH = True
+
+        class _PyTorchLSTM(_nn.Module):
+            def __init__(self, input_size=1, hidden_size=32, num_layers=1, output_size=1):
+                super().__init__()
+                self.hidden_size = hidden_size
+                self.num_layers = num_layers
+                self.lstm = _nn.LSTM(input_size, hidden_size, num_layers, batch_first=True)
+                self.fc = _nn.Linear(hidden_size, output_size)
+
+            def forward(self, x):
+                h0 = _torch.zeros(self.num_layers, x.size(0), self.hidden_size, device=x.device)
+                c0 = _torch.zeros(self.num_layers, x.size(0), self.hidden_size, device=x.device)
+                out, _ = self.lstm(x, (h0, c0))
+                return self.fc(out[:, -1, :])
+
+        PyTorchLSTM = _PyTorchLSTM
+        return True
+    except ImportError:
+        HAS_TORCH = False
+        return False
+
 
 class LSTMPredictor:
-    def __init__(self, force_simulation=False):
+    """
+    Traffic density forecaster supporting:
+    1. PyTorch LSTM trained on chronologically split historical density sequences (normalized [0, 100] -> [0, 1]).
+    2. DiurnalCyclicalFallback when simulation mode is enabled, PyTorch is unavailable, or sequence length < 12.
+    """
+
+    DEFAULT_WEIGHTS_PATH = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "weights", "lstm_traffic.pt"
+    )
+
+    def __init__(self, force_simulation=False, weights_path=None):
         self.force_simulation = force_simulation
-        self.device = "cuda" if (HAS_TORCH and torch.cuda.is_available()) else "cpu"
+        self.weights_path = weights_path or self.DEFAULT_WEIGHTS_PATH
+        self.device = "cpu"
         self.pytorch_model = None
-        
-        if HAS_TORCH and not force_simulation:
+
+        if HAS_TORCH and not force_simulation and _ensure_torch_loaded():
             try:
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
                 self.pytorch_model = PyTorchLSTM().to(self.device)
-                print("PyTorch LSTM Model initialized on device:", self.device)
+                if os.path.exists(self.weights_path):
+                    state_dict = torch.load(self.weights_path, map_location=self.device, weights_only=True)
+                    self.pytorch_model.load_state_dict(state_dict)
+                    logger.info("Loaded saved PyTorch LSTM weights from %s", self.weights_path)
+                else:
+                    logger.info("PyTorch LSTM initialized on device: %s", self.device)
             except Exception as e:
-                print(f"Error building PyTorch LSTM: {e}. Falling back to simulation.")
+                logger.warning("Error initializing PyTorch LSTM: %s. Falling back to DiurnalCyclicalFallback.", e)
                 self.pytorch_model = None
         else:
-            print("LSTM Predictor running in cyclical mathematical forecasting mode.")
+            logger.info("LSTMPredictor initialized in DiurnalCyclicalFallback mode.")
 
-    def train_pipeline(self, training_data):
+    @staticmethod
+    def _normalize(values):
+        return np.clip(np.asarray(values, dtype=np.float32) / 100.0, 0.0, 1.0)
+
+    @staticmethod
+    def _denormalize(value):
+        return float(value) * 100.0
+
+    def train_pipeline(self, training_data, epochs=30):
         """
-        Simulates or runs a standard training loop over historical traffic density sequences.
-        training_data: list of density scores ordered chronologically
+        Trains the LSTM on chronological density sequences using an 80/20 train/validation split
+        to prevent temporal data leakage, then evaluates validation MAE and RMSE.
         """
         if not HAS_TORCH or self.pytorch_model is None or self.force_simulation:
-            # Emulate training time delay
-            time.sleep(1.0)
-            return {"status": "success", "epochs": 50, "loss": 0.0245, "model": "CyclicalSimulation"}
+            return {
+                "status": "success",
+                "epochs": 0,
+                "loss": 0.0,
+                "val_mae": None,
+                "val_rmse": None,
+                "model": "DiurnalCyclicalFallback",
+            }
 
         try:
-            # Create training sequences (using window size 12, e.g. past 2 hours of 10-minute intervals)
             seq_length = 12
-            x_train = []
-            y_train = []
-            
-            for i in range(len(training_data) - seq_length):
-                x_train.append(training_data[i:i+seq_length])
-                y_train.append(training_data[i+seq_length])
-                
-            if len(x_train) < 5:
-                return {"status": "error", "message": "Insufficient data points to run LSTM training"}
+            if len(training_data) < seq_length + 10:
+                return {
+                    "status": "error",
+                    "message": f"Insufficient data points ({len(training_data)}). Need at least {seq_length + 10} chronological observations.",
+                }
 
-            x_arr = np.array(x_train, dtype=np.float32).reshape(-1, seq_length, 1)
-            y_arr = np.array(y_train, dtype=np.float32).reshape(-1, 1)
+            # Chronological 80/20 split BEFORE windowing to prevent train/validation leakage
+            split_idx = int(len(training_data) * 0.8)
+            train_series = self._normalize(training_data[:split_idx])
+            val_series = self._normalize(training_data[split_idx - seq_length:])
 
-            x_tensor = torch.tensor(x_arr).to(self.device)
-            y_tensor = torch.tensor(y_arr).to(self.device)
+            def build_windows(series):
+                xs, ys = [], []
+                for i in range(len(series) - seq_length):
+                    xs.append(series[i : i + seq_length])
+                    ys.append(series[i + seq_length])
+                return (
+                    np.array(xs, dtype=np.float32).reshape(-1, seq_length, 1),
+                    np.array(ys, dtype=np.float32).reshape(-1, 1),
+                )
+
+            x_train_arr, y_train_arr = build_windows(train_series)
+            x_val_arr, y_val_arr = build_windows(val_series)
+
+            if len(x_train_arr) < 5 or len(x_val_arr) < 1:
+                return {"status": "error", "message": "Insufficient windowed sequences for train/validation split."}
+
+            x_train = torch.tensor(x_train_arr, device=self.device)
+            y_train = torch.tensor(y_train_arr, device=self.device)
+            x_val = torch.tensor(x_val_arr, device=self.device)
+            y_val_true = y_val_arr.flatten() * 100.0
 
             criterion = nn.MSELoss()
             optimizer = optim.Adam(self.pytorch_model.parameters(), lr=0.01)
 
-            # Fast training epoch for responsiveness
-            epochs = 30
             self.pytorch_model.train()
             loss_val = 0.0
-            
-            for epoch in range(epochs):
-                outputs = self.pytorch_model(x_tensor)
+            for _ in range(epochs):
                 optimizer.zero_grad()
-                loss = criterion(outputs, y_tensor)
+                outputs = self.pytorch_model(x_train)
+                loss = criterion(outputs, y_train)
                 loss.backward()
                 optimizer.step()
-                loss_val = loss.item()
+                loss_val = float(loss.item())
 
-            return {"status": "success", "epochs": epochs, "loss": float(round(loss_val, 4)), "model": "PyTorchLSTM"}
+            # Evaluate on held-out chronological validation split
+            self.pytorch_model.eval()
+            with torch.no_grad():
+                val_preds = self.pytorch_model(x_val).cpu().numpy().flatten() * 100.0
+
+            errors = val_preds - y_val_true
+            val_mae = float(np.mean(np.abs(errors)))
+            val_rmse = float(np.sqrt(np.mean(errors ** 2)))
+
+            # Persist trained model weights
+            os.makedirs(os.path.dirname(self.weights_path), exist_ok=True)
+            torch.save(self.pytorch_model.state_dict(), self.weights_path)
+            logger.info("Trained PyTorchLSTM saved to %s (val_mae=%.2f, val_rmse=%.2f)", self.weights_path, val_mae, val_rmse)
+
+            return {
+                "status": "success",
+                "epochs": epochs,
+                "loss": round(loss_val, 5),
+                "val_mae": round(val_mae, 2),
+                "val_rmse": round(val_rmse, 2),
+                "model": "PyTorchLSTM",
+            }
         except Exception as e:
-            print(f"Error in PyTorch LSTM training: {e}")
+            logger.error("Error in PyTorch LSTM training: %s", e)
             return {"status": "error", "message": str(e)}
 
     def predict(self, recent_sequence, current_density, camera_id=1, time_horizon_mins=15):
         """
-        Predicts traffic density for +15, +30, or +60 minutes.
-        recent_sequence: list of recent density scores (e.g. past 1-2 hours)
-        current_density: float representing the current instantaneous density
-        time_horizon_mins: integer (15, 30, 60)
+        Predicts traffic density for +15, +30, +60, or +1440 minutes.
+        Uses PyTorchLSTM only when not in simulation mode and >= 12 real observations are provided.
+        Otherwise uses DiurnalCyclicalFallback.
         """
-        # If PyTorch model is running and we have enough sequence length
-        if (HAS_TORCH and self.pytorch_model is not None and 
-            not self.force_simulation and len(recent_sequence) >= 12):
+        if (
+            HAS_TORCH
+            and self.pytorch_model is not None
+            and not self.force_simulation
+            and recent_sequence is not None
+            and len(recent_sequence) >= 12
+        ):
             try:
                 self.pytorch_model.eval()
                 with torch.no_grad():
-                    # Format last 12 entries
-                    seq = np.array(recent_sequence[-12:], dtype=np.float32).reshape(1, 12, 1)
-                    seq_tensor = torch.tensor(seq).to(self.device)
-                    
-                    # Iteratively predict depending on the time horizon
-                    # (15 mins = 1 step ahead, 30 mins = 2 steps ahead, 60 mins = 4 steps ahead, assuming 15m intervals)
-                    steps = max(1, time_horizon_mins // 15)
-                    pred_val = current_density
-                    
-                    current_seq = seq_tensor.clone()
+                    norm_seq = self._normalize(recent_sequence[-12:]).reshape(1, 12, 1)
+                    current_seq = torch.tensor(norm_seq, device=self.device)
+
+                    steps = max(1, min(96, time_horizon_mins // 15))
+                    pred_norm = float(norm_seq[0, -1, 0])
+
                     for _ in range(steps):
                         pred_tensor = self.pytorch_model(current_seq)
-                        pred_val = pred_tensor.item()
-                        
-                        # Roll sequence and insert prediction
+                        pred_norm = float(np.clip(pred_tensor.item(), 0.0, 1.0))
+
                         rolled = torch.roll(current_seq, -1, dims=1)
-                        rolled[0, -1, 0] = pred_val
+                        rolled[0, -1, 0] = pred_norm
                         current_seq = rolled
 
-                    # Apply smoothing bounds
-                    pred_val = max(5.0, min(99.5, pred_val))
+                    pred_val = max(5.0, min(99.5, self._denormalize(pred_norm)))
                     return self._map_to_response(pred_val, model_type="PyTorchLSTM")
             except Exception as e:
-                print(f"LSTM prediction failed: {e}. Falling back to simulation.")
+                logger.warning("LSTM inference failed: %s. Falling back to DiurnalCyclicalFallback.", e)
 
-        # Cyclical Mathematical Forecasting Model
-        # Predicts using a combination of the current trend decay and the diurnal peak formula
+        # Diurnal Cyclical Mathematical Forecasting Fallback
         current_time = time.time()
         future_time = current_time + (time_horizon_mins * 60)
-        future_hour = (time.localtime(future_time).tm_hour) + (time.localtime(future_time).tm_min / 60.0)
+        future_local = time.localtime(future_time)
+        future_hour = future_local.tm_hour + (future_local.tm_min / 60.0)
 
-        # Diurnal Peak Formula: Double-Gaussian representing traffic peaks
-        # Morning peak centered at 9.0 AM, width 1.5 hours
-        # Evening peak centered at 18.5 (6:30 PM), width 2.0 hours
+        # Double-Gaussian diurnal peak curve (morning ~9:00, evening ~18:30)
         peak1 = math.exp(-((future_hour - 9.0) ** 2) / (2 * (1.5 ** 2)))
         peak2 = math.exp(-((future_hour - 18.5) ** 2) / (2 * (2.0 ** 2)))
-        
-        # Base diurnal density (between 10% and 85%)
         diurnal_factor = 0.10 + 0.75 * max(peak1, peak2)
-        
-        # Include some camera characteristic bias
+
         cam_factor = 1.0
-        if camera_id == 1: cam_factor = 1.1   # MG Road
-        elif camera_id == 2: cam_factor = 1.3  # Silk Board (heavy traffic)
-        elif camera_id == 3: cam_factor = 0.9  # Highway
- 
+        if camera_id == 1:
+            cam_factor = 1.1
+        elif camera_id == 2:
+            cam_factor = 1.3
+        elif camera_id == 3:
+            cam_factor = 0.9
+
         diurnal_density = diurnal_factor * 100.0 * cam_factor
-        
-        # Temporal extrapolation: blend current density with diurnal expectation
-        # As time horizon goes further, the prediction trends closer to the diurnal baseline
-        blend_factor = math.exp(-time_horizon_mins / 30.0) # Decay current trend over 30 mins
-        predicted_val = (current_density * blend_factor) + (diurnal_density * (1.0 - blend_factor))
-        
-        # Add slight random noise to simulate stochastic nature
-        random.seed(int(time.time() * 100) % 100000 + time_horizon_mins + camera_id)
-        noise = (random.random() - 0.5) * 6.0
-        
+        blend_factor = math.exp(-time_horizon_mins / 30.0)
+        predicted_val = (float(current_density) * blend_factor) + (diurnal_density * (1.0 - blend_factor))
+
+        # Local RNG instance avoids mutating global Python random state
+        rng = random.Random(int(time.time() * 100) % 100000 + time_horizon_mins + camera_id)
+        noise = (rng.random() - 0.5) * 6.0
+
         final_prediction = max(5.0, min(99.8, predicted_val + noise))
         return self._map_to_response(final_prediction, model_type="DiurnalCyclicalFallback")
 
@@ -183,9 +253,9 @@ class LSTMPredictor:
             level = "high"
         else:
             level = "critical"
-            
+
         return {
             "predicted_density": round(density_score, 2),
             "predicted_congestion_level": level,
-            "model_type": model_type
+            "model_type": model_type,
         }

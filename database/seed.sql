@@ -1,19 +1,18 @@
 -- Seed data for Smart Traffic Congestion Analytics Platform
+-- Aligned with database/schema.sql
 
--- Insert Cameras
-INSERT INTO cameras (name, location, stream_url, status, latitude, longitude, ip_address) VALUES
-('MG Road Junction', 'Central Business District', 'rtsp://mock-stream.traffic/camera1', 'active', 12.9716, 77.5946, '192.168.10.101'),
-('Silk Board Junction', 'Electronic City Expressway Entrance', 'rtsp://mock-stream.traffic/camera2', 'active', 12.9176, 77.6244, '192.168.10.102'),
-('Hebbal Outer Ring Road', 'Airport Highway Intersect', 'rtsp://mock-stream.traffic/camera3', 'active', 13.0358, 77.5978, '192.168.10.103'),
-('Indiranagar 100ft Road', 'Commercial and Shopping District', 'rtsp://mock-stream.traffic/camera4', 'active', 12.9784, 77.6408, '192.168.10.104'),
-('Koramangala 80ft Road', 'Tech Corridor Link', 'rtsp://mock-stream.traffic/camera5', 'inactive', 12.9352, 77.6245, '192.168.10.105')
-ON CONFLICT DO NOTHING;
+-- Insert initial Cameras
+INSERT INTO cameras (name, location, zone, stream_url, status, latitude, longitude, ip_address, uptime) VALUES
+('MG Road Junction', 'Central Business District', 'Central Zone', 'rtsp://mock-stream.traffic/camera1', 'active', 12.971600, 77.594600, '192.168.10.101', 99.40),
+('Silk Board Junction', 'Electronic City Expressway Entrance', 'South Zone', 'rtsp://mock-stream.traffic/camera2', 'active', 12.917600, 77.624400, '192.168.10.102', 98.80),
+('Hebbal Outer Ring Road', 'Airport Highway Intersect', 'North Zone', 'rtsp://mock-stream.traffic/camera3', 'active', 13.035800, 77.597800, '192.168.10.103', 99.10),
+('Indiranagar 100ft Road', 'Commercial and Shopping District', 'East Zone', 'rtsp://mock-stream.traffic/camera4', 'active', 12.978400, 77.640800, '192.168.10.104', 99.65),
+('Koramangala 80ft Road', 'Tech Corridor Link', 'South Zone', 'rtsp://mock-stream.traffic/camera5', 'inactive', 12.935200, 77.624500, '192.168.10.105', 0.00);
 
--- Seed traffic data and vehicle counts for the last 24 hours for MG Road Junction (camera_id=1)
--- Generating diverse traffic density levels to show standard patterns (rush hour spikes, night lows)
+-- Seed traffic data for the last 24 hours across active cameras
 DO $$
 DECLARE
-    cam_id INT;
+    cam_rec RECORD;
     i INT;
     hr INT;
     t_stamp TIMESTAMP WITH TIME ZONE;
@@ -24,14 +23,14 @@ DECLARE
     base_rickshaws INT;
     v_total INT;
     d_score DECIMAL(5,2);
-    c_level VARCHAR(50);
-    td_id INT;
+    avg_spd DECIMAL(5,2);
+    inc_flag BOOLEAN;
 BEGIN
-    FOR cam_id IN 1..4 LOOP
-        FOR i IN 0..24 LOOP
+    FOR cam_rec IN SELECT id FROM cameras WHERE status = 'active' LOOP
+        FOR i IN 0..23 LOOP
             t_stamp := NOW() - (i || ' hours')::INTERVAL;
             hr := EXTRACT(HOUR FROM t_stamp);
-            
+
             -- Rush hours (8-10 AM, 5-8 PM) vs normal hours vs night hours
             IF hr IN (8, 9, 10, 17, 18, 19, 20) THEN
                 base_cars := 20 + (random() * 15)::INT;
@@ -43,7 +42,7 @@ BEGIN
                 base_cars := 2 + (random() * 5)::INT;
                 base_bikes := 5 + (random() * 8)::INT;
                 base_buses := 0;
-                base_trucks := 5 + (random() * 8)::INT; -- night trucks
+                base_trucks := 5 + (random() * 8)::INT;
                 base_rickshaws := 1 + (random() * 4)::INT;
             ELSE
                 base_cars := 10 + (random() * 10)::INT;
@@ -54,52 +53,62 @@ BEGIN
             END IF;
 
             v_total := base_cars + base_bikes + base_buses + base_trucks + base_rickshaws;
-            
-            -- Calculate weighted density score (PCU equivalent)
-            d_score := (base_cars * 1.0 + base_bikes * 0.4 + base_buses * 2.2 + base_trucks * 2.8 + base_rickshaws * 0.8) / 45.0 * 100;
-            IF d_score > 100 THEN d_score := 99.5; END IF;
 
-            IF d_score < 30 THEN
-                c_level := 'low';
-            ELSIF d_score < 60 THEN
-                c_level := 'medium';
-            ELSIF d_score < 80 THEN
-                c_level := 'high';
+            -- Weighted PCU congestion score (Car=1.0, Bike=0.5, Rickshaw=1.0, Bus=3.0, Truck=3.0)
+            d_score := LEAST(
+                99.50,
+                ROUND(((base_cars * 1.0 + base_bikes * 0.5 + base_buses * 3.0 + base_trucks * 3.0 + base_rickshaws * 1.0) / 45.0 * 100)::NUMERIC, 2)
+            );
+
+            IF d_score > 80.0 THEN
+                avg_spd := ROUND((8.0 + random() * 8.0)::NUMERIC, 2);
+            ELSIF d_score > 60.0 THEN
+                avg_spd := ROUND((18.0 + random() * 12.0)::NUMERIC, 2);
+            ELSIF d_score > 30.0 THEN
+                avg_spd := ROUND((32.0 + random() * 14.0)::NUMERIC, 2);
             ELSE
-                c_level := 'critical';
+                avg_spd := ROUND((50.0 + random() * 15.0)::NUMERIC, 2);
             END IF;
 
-            INSERT INTO traffic_data (camera_id, density_score, congestion_level, vehicle_count, timestamp)
-            VALUES (cam_id, d_score, c_level, v_total, t_stamp)
-            RETURNING id INTO td_id;
+            inc_flag := (d_score > 85.0 AND random() < 0.2);
 
-            INSERT INTO vehicle_counts (traffic_data_id, car, bike, bus, truck, rickshaw, timestamp)
-            VALUES (td_id, base_cars, base_bikes, base_buses, base_trucks, base_rickshaws, t_stamp);
-            
+            INSERT INTO traffic_data (
+                camera_id, timestamp, vehicle_count,
+                car_count, bike_count, bus_count, truck_count, auto_rickshaw_count,
+                congestion_score, average_speed, incident_flag
+            ) VALUES (
+                cam_rec.id, t_stamp, v_total,
+                base_cars, base_bikes, base_buses, base_trucks, base_rickshaws,
+                d_score, avg_spd, inc_flag
+            );
         END LOOP;
     END LOOP;
 END $$;
 
 -- Seed Alerts (Incidents)
-INSERT INTO alerts (camera_id, type, description, severity, status, timestamp) VALUES
-(1, 'stopped_vehicle', 'SUV broke down in the middle lane causing severe tailbacks', 'high', 'active', NOW() - INTERVAL '12 minutes'),
-(2, 'wrong_side', 'Two-wheeler detected riding in reverse direction against fast traffic', 'critical', 'active', NOW() - INTERVAL '5 minutes'),
-(3, 'sudden_congestion', 'Sudden traffic speed drop of 40% detected within 3 minutes', 'medium', 'resolved', NOW() - INTERVAL '2 hours'),
-(4, 'stopped_vehicle', 'Delivery truck stopped near bus stand obstructing transit lane', 'medium', 'active', NOW() - INTERVAL '45 minutes')
-ON CONFLICT DO NOTHING;
+INSERT INTO alerts (camera_id, type, description, severity, status, timestamp)
+SELECT id, 'stopped_vehicle', 'SUV stopped in the middle lane causing tailbacks', 'high', 'active', NOW() - INTERVAL '12 minutes'
+FROM cameras WHERE name = 'MG Road Junction'
+UNION ALL
+SELECT id, 'wrong_side', 'Two-wheeler detected riding in reverse direction against traffic', 'critical', 'active', NOW() - INTERVAL '5 minutes'
+FROM cameras WHERE name = 'Silk Board Junction'
+UNION ALL
+SELECT id, 'sudden_congestion', 'Sudden traffic speed drop of 40% detected within 3 minutes', 'medium', 'resolved', NOW() - INTERVAL '2 hours'
+FROM cameras WHERE name = 'Hebbal Outer Ring Road'
+UNION ALL
+SELECT id, 'stopped_vehicle', 'Delivery truck stopped near bus stand obstructing transit lane', 'medium', 'active', NOW() - INTERVAL '45 minutes'
+FROM cameras WHERE name = 'Indiranagar 100ft Road';
 
--- Seed Predictions (LSTM Forecasts for 15, 30, and 60 minutes)
-INSERT INTO predictions (camera_id, time_horizon, predicted_density, predicted_congestion_level, timestamp) VALUES
-(1, 15, 68.50, 'high', NOW() + INTERVAL '15 minutes'),
-(1, 30, 74.20, 'high', NOW() + INTERVAL '30 minutes'),
-(1, 60, 52.80, 'medium', NOW() + INTERVAL '60 minutes'),
-(2, 15, 82.10, 'critical', NOW() + INTERVAL '15 minutes'),
-(2, 30, 88.40, 'critical', NOW() + INTERVAL '30 minutes'),
-(2, 60, 91.00, 'critical', NOW() + INTERVAL '60 minutes'),
-(3, 15, 38.60, 'medium', NOW() + INTERVAL '15 minutes'),
-(3, 30, 42.10, 'medium', NOW() + INTERVAL '30 minutes'),
-(3, 60, 48.30, 'medium', NOW() + INTERVAL '60 minutes'),
-(4, 15, 45.40, 'medium', NOW() + INTERVAL '15 minutes'),
-(4, 30, 59.80, 'medium', NOW() + INTERVAL '30 minutes'),
-(4, 60, 72.10, 'high', NOW() + INTERVAL '60 minutes')
-ON CONFLICT DO NOTHING;
+-- Seed Predictions (Forecasts for 15, 30, and 60 minutes)
+INSERT INTO predictions (camera_id, time_horizon, predicted_density, predicted_congestion_level, timestamp)
+SELECT id, 15, 68.50, 'high', NOW() + INTERVAL '15 minutes' FROM cameras WHERE name = 'MG Road Junction'
+UNION ALL
+SELECT id, 30, 74.20, 'high', NOW() + INTERVAL '30 minutes' FROM cameras WHERE name = 'MG Road Junction'
+UNION ALL
+SELECT id, 60, 52.80, 'medium', NOW() + INTERVAL '60 minutes' FROM cameras WHERE name = 'MG Road Junction'
+UNION ALL
+SELECT id, 15, 82.10, 'critical', NOW() + INTERVAL '15 minutes' FROM cameras WHERE name = 'Silk Board Junction'
+UNION ALL
+SELECT id, 30, 88.40, 'critical', NOW() + INTERVAL '30 minutes' FROM cameras WHERE name = 'Silk Board Junction'
+UNION ALL
+SELECT id, 60, 91.00, 'critical', NOW() + INTERVAL '60 minutes' FROM cameras WHERE name = 'Silk Board Junction';

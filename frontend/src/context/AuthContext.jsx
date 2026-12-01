@@ -1,10 +1,8 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 
 const AuthContext = createContext(null);
 
-// Configure backend API base URL
-// Bridge to Flask port 5000 or relative paths in production
 export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 axios.defaults.baseURL = API_URL;
 
@@ -13,20 +11,39 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(localStorage.getItem('traffic_jwt'));
   const [loading, setLoading] = useState(true);
 
-  // Apply authorization headers globally on token changes
+  const logout = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    localStorage.removeItem('traffic_jwt');
+    delete axios.defaults.headers.common['Authorization'];
+  }, []);
+
+  // Global 401 interceptor to clear expired/invalid JWT sessions automatically
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        const reqUrl = error.config?.url || '';
+        if (error.response?.status === 401 && !reqUrl.includes('/api/auth/login')) {
+          logout();
+        }
+        return Promise.reject(error);
+      }
+    );
+    return () => axios.interceptors.response.eject(interceptorId);
+  }, [logout]);
+
   useEffect(() => {
     if (token) {
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       localStorage.setItem('traffic_jwt', token);
-      
-      // Query profile state validation
+
       axios.get('/api/auth/me')
-        .then(res => {
+        .then((res) => {
           setUser(res.data.user);
           setLoading(false);
         })
-        .catch(err => {
-          console.error("Session verification failed:", err);
+        .catch(() => {
           logout();
           setLoading(false);
         });
@@ -36,9 +53,8 @@ export const AuthProvider = ({ children }) => {
       setUser(null);
       setLoading(false);
     }
-  }, [token]);
+  }, [token, logout]);
 
-  // Request credentials check
   const login = async (email, password) => {
     try {
       const res = await axios.post('/api/auth/login', { email, password });
@@ -51,19 +67,13 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const logout = () => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('traffic_jwt');
-  };
-
   const value = {
     user,
     token,
     loading,
     login,
     logout,
-    isOwner: user?.role === 'owner'
+    isOwner: user?.role === 'owner',
   };
 
   return (

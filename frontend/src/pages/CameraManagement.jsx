@@ -1,18 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
-import { 
-  Video, 
-  Plus, 
-  Edit2, 
-  Trash2, 
-  Check, 
-  X, 
-  ShieldAlert, 
-  MapPin, 
+import {
+  Video,
+  Plus,
+  Edit2,
+  Trash2,
+  X,
+  ShieldAlert,
   Activity,
   Globe
 } from 'lucide-react';
+
+const ZONES = ['Central Zone', 'North Zone', 'South Zone', 'East Zone', 'West Zone'];
 
 const CameraManagement = () => {
   const { isOwner } = useAuth();
@@ -21,11 +21,11 @@ const CameraManagement = () => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Form states
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingCamera, setEditingCamera] = useState(null); // null if adding
+  const [editingCamera, setEditingCamera] = useState(null);
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
+  const [zone, setZone] = useState('Central Zone');
   const [streamUrl, setStreamUrl] = useState('');
   const [status, setStatus] = useState('active');
   const [latitude, setLatitude] = useState('');
@@ -52,10 +52,11 @@ const CameraManagement = () => {
     setEditingCamera(null);
     setName('');
     setLocation('');
+    setZone('Central Zone');
     setStreamUrl('rtsp://live-feed.agency/camera');
     setStatus('active');
-    setLatitude('12.97');
-    setLongitude('77.59');
+    setLatitude('12.9716');
+    setLongitude('77.5946');
     setIpAddress('192.168.10.');
     setModalOpen(true);
   };
@@ -64,6 +65,7 @@ const CameraManagement = () => {
     setEditingCamera(cam);
     setName(cam.name);
     setLocation(cam.location);
+    setZone(cam.zone || 'Central Zone');
     setStreamUrl(cam.stream_url || '');
     setStatus(cam.status);
     setLatitude(cam.latitude ? cam.latitude.toString() : '');
@@ -80,6 +82,7 @@ const CameraManagement = () => {
     const payload = {
       name,
       location,
+      zone,
       stream_url: streamUrl,
       status,
       latitude: latitude ? parseFloat(latitude) : null,
@@ -89,15 +92,13 @@ const CameraManagement = () => {
 
     try {
       if (editingCamera) {
-        // Edit Camera
         await axios.put(`/api/cameras/${editingCamera.id}`, payload);
         setSuccess('Surveillance node updated successfully.');
       } else {
-        // Add Camera
         await axios.post('/api/cameras', payload);
         setSuccess('New surveillance node registered successfully.');
       }
-      
+
       setModalOpen(false);
       fetchCameras();
     } catch (err) {
@@ -107,10 +108,10 @@ const CameraManagement = () => {
 
   const handleDelete = async (id) => {
     if (!window.confirm("Are you sure you want to decommission this surveillance node?")) return;
-    
+
     setError('');
     setSuccess('');
-    
+
     try {
       await axios.delete(`/api/cameras/${id}`);
       setSuccess('Surveillance node decommissioned.');
@@ -133,14 +134,13 @@ const CameraManagement = () => {
 
   return (
     <div className="space-y-6">
-      
-      {/* Header Info bar */}
+
       <div className="flex items-center justify-between border-b border-brand-border/10 pb-5">
         <div className="flex items-center gap-3">
           <Video className="text-indigo-400" />
           <div>
             <h1 className="text-xl font-bold text-white tracking-tight">Camera Node Registry</h1>
-            <p className="text-xs text-slate-400">Configure and manage active cameras across municipal intersections</p>
+            <p className="text-xs text-slate-400">Configure and manage cameras across municipal intersections</p>
           </div>
         </div>
 
@@ -160,7 +160,6 @@ const CameraManagement = () => {
         )}
       </div>
 
-      {/* Notifications banners */}
       {success && (
         <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-2">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
@@ -175,85 +174,90 @@ const CameraManagement = () => {
         </div>
       )}
 
-      {/* Main Cameras table listing */}
       <div className="glass-panel rounded-2xl overflow-hidden border border-white/5 shadow-xl">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-semibold border-collapse">
-            <thead>
-              <tr className="bg-slate-950/60 border-b border-brand-border/10 text-slate-400 font-bold uppercase tracking-wider">
-                <th className="p-4">Surveillance node</th>
-                <th className="p-4">Intersection Location</th>
-                <th className="p-4">Network IP Mapping</th>
-                <th className="p-4">Map Coordinates</th>
-                <th className="p-4">Operating status</th>
-                {isOwner && <th className="p-4 text-right">Administrative</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-brand-border/5">
-              {cameras.map((c) => (
-                <tr key={c.id} className="hover:bg-white/[0.01] transition-colors">
-                  <td className="p-4 font-bold text-slate-200">
-                    <div className="flex items-center gap-2.5">
-                      <span className="p-2 rounded-lg bg-slate-900 border border-brand-border/10 text-indigo-400">
-                        <Video size={14} />
-                      </span>
-                      <div>
-                        <span className="block">{c.name}</span>
-                        <span className="block text-[10px] text-slate-400 font-mono mt-0.5 truncate max-w-[200px]">{c.stream_url}</span>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="p-4 text-slate-400">{c.location}</td>
-                  <td className="p-4 text-slate-400 font-mono">
-                    <div className="flex items-center gap-1.5">
-                      <Activity size={12} className="text-slate-500" />
-                      {c.ip_address || 'Not mapped'}
-                    </div>
-                  </td>
-                  <td className="p-4 text-slate-400 font-mono">
-                    <div className="flex items-center gap-1.5">
-                      <Globe size={12} className="text-slate-500" />
-                      {c.latitude ? `${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}` : 'N/A'}
-                    </div>
-                  </td>
-                  <td className="p-4">
-                    <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize ${c.status === 'active' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-slate-800 text-slate-400 border border-slate-700'}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${c.status === 'active' ? 'bg-emerald-400' : 'bg-slate-500'}`}></span>
-                      {c.status}
-                    </span>
-                  </td>
-                  
-                  {isOwner && (
-                    <td className="p-4 text-right space-x-1 shrink-0">
-                      <button
-                        onClick={() => openEditModal(c)}
-                        className="p-2 bg-slate-900 hover:bg-white/5 border border-brand-border/10 hover:border-indigo-500/30 text-indigo-400 rounded-lg transition-all"
-                        title="Edit Node details"
-                      >
-                        <Edit2 size={12} />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(c.id)}
-                        className="p-2 bg-slate-900 hover:bg-rose-500/10 border border-brand-border/10 hover:border-rose-500/30 text-rose-400 rounded-lg transition-all"
-                        title="Decommission Node"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </td>
-                  )}
-
+          {cameras.length > 0 ? (
+            <table className="w-full text-left text-xs font-semibold border-collapse">
+              <thead>
+                <tr className="bg-slate-950/60 border-b border-brand-border/10 text-slate-400 font-bold uppercase tracking-wider">
+                  <th className="p-4">Surveillance node</th>
+                  <th className="p-4">Intersection Location</th>
+                  <th className="p-4">Zone</th>
+                  <th className="p-4">Network IP Mapping</th>
+                  <th className="p-4">Map Coordinates</th>
+                  <th className="p-4">Operating status</th>
+                  {isOwner && <th className="p-4 text-right">Administrative</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-brand-border/5">
+                {cameras.map((c) => (
+                  <tr key={c.id} className="hover:bg-white/[0.01] transition-colors">
+                    <td className="p-4 font-bold text-slate-200">
+                      <div className="flex items-center gap-2.5">
+                        <span className="p-2 rounded-lg bg-slate-900 border border-brand-border/10 text-indigo-400">
+                          <Video size={14} />
+                        </span>
+                        <div>
+                          <span className="block">{c.name}</span>
+                          <span className="block text-[10px] text-slate-400 font-mono mt-0.5 truncate max-w-[200px]">{c.stream_url}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="p-4 text-slate-400">{c.location}</td>
+                    <td className="p-4 text-slate-400">{c.zone}</td>
+                    <td className="p-4 text-slate-400 font-mono">
+                      <div className="flex items-center gap-1.5">
+                        <Activity size={12} className="text-slate-500" />
+                        {c.ip_address || 'Not mapped'}
+                      </div>
+                    </td>
+                    <td className="p-4 text-slate-400 font-mono">
+                      <div className="flex items-center gap-1.5">
+                        <Globe size={12} className="text-slate-500" />
+                        {c.latitude ? `${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}` : 'N/A'}
+                      </div>
+                    </td>
+                    <td className="p-4">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize ${c.status === 'active' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-slate-800 text-slate-400 border border-slate-700'}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${c.status === 'active' ? 'bg-emerald-400' : 'bg-slate-500'}`}></span>
+                        {c.status}
+                      </span>
+                    </td>
+
+                    {isOwner && (
+                      <td className="p-4 text-right space-x-1 shrink-0">
+                        <button
+                          onClick={() => openEditModal(c)}
+                          className="p-2 bg-slate-900 hover:bg-white/5 border border-brand-border/10 hover:border-indigo-500/30 text-indigo-400 rounded-lg transition-all"
+                          title="Edit Node details"
+                        >
+                          <Edit2 size={12} />
+                        </button>
+                        <button
+                          onClick={() => handleDelete(c.id)}
+                          className="p-2 bg-slate-900 hover:bg-rose-500/10 border border-brand-border/10 hover:border-rose-500/30 text-rose-400 rounded-lg transition-all"
+                          title="Decommission Node"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="p-10 text-center text-xs text-slate-500">
+              No surveillance nodes registered in database.
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 3. Add/Edit Camera Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-brand-bg/85 backdrop-blur-sm">
           <div className="w-full max-w-lg glass-panel rounded-2xl p-6 shadow-2xl relative border border-white/5">
-            
+
             <button
               onClick={() => setModalOpen(false)}
               className="absolute top-5 right-5 p-1 rounded-md text-slate-400 hover:bg-slate-800"
@@ -266,9 +270,8 @@ const CameraManagement = () => {
             </h3>
 
             <form onSubmit={handleSubmit} className="space-y-4 font-semibold text-xs text-slate-300">
-              
+
               <div className="grid grid-cols-2 gap-4">
-                {/* Node Name */}
                 <div>
                   <label className="block mb-1.5">Junction Node Name</label>
                   <input
@@ -280,7 +283,6 @@ const CameraManagement = () => {
                     required
                   />
                 </div>
-                {/* Location */}
                 <div>
                   <label className="block mb-1.5">Location profile</label>
                   <input
@@ -294,31 +296,19 @@ const CameraManagement = () => {
                 </div>
               </div>
 
-              {/* RTSP Stream URL */}
-              <div>
-                <label className="block mb-1.5">Surveillance Feed Link (RTSP/Mock)</label>
-                <input
-                  type="text"
-                  value={streamUrl}
-                  onChange={(e) => setStreamUrl(e.target.value)}
-                  placeholder="rtsp://device-feed.traffic/cam-01"
-                  className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50 font-mono"
-                />
-              </div>
-
               <div className="grid grid-cols-2 gap-4">
-                {/* IP Mapping */}
                 <div>
-                  <label className="block mb-1.5">Network IP mapping</label>
-                  <input
-                    type="text"
-                    value={ipAddress}
-                    onChange={(e) => setIpAddress(e.target.value)}
-                    placeholder="192.168.10.10"
-                    className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50 font-mono"
-                  />
+                  <label className="block mb-1.5">City Zone</label>
+                  <select
+                    value={zone}
+                    onChange={(e) => setZone(e.target.value)}
+                    className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2.5 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50"
+                  >
+                    {ZONES.map((z) => (
+                      <option key={z} value={z}>{z}</option>
+                    ))}
+                  </select>
                 </div>
-                {/* Status */}
                 <div>
                   <label className="block mb-1.5">Operating status</label>
                   <select
@@ -332,8 +322,29 @@ const CameraManagement = () => {
                 </div>
               </div>
 
+              <div>
+                <label className="block mb-1.5">Surveillance Feed Link (RTSP/Mock)</label>
+                <input
+                  type="text"
+                  value={streamUrl}
+                  onChange={(e) => setStreamUrl(e.target.value)}
+                  placeholder="rtsp://device-feed.traffic/cam-01"
+                  className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block mb-1.5">Network IP mapping</label>
+                <input
+                  type="text"
+                  value={ipAddress}
+                  onChange={(e) => setIpAddress(e.target.value)}
+                  placeholder="192.168.10.10"
+                  className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50 font-mono"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
-                {/* Latitude */}
                 <div>
                   <label className="block mb-1.5">Latitude coordinate</label>
                   <input
@@ -345,7 +356,6 @@ const CameraManagement = () => {
                     className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-indigo-500/50 font-mono"
                   />
                 </div>
-                {/* Longitude */}
                 <div>
                   <label className="block mb-1.5">Longitude coordinate</label>
                   <input

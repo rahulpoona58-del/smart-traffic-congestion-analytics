@@ -76,7 +76,7 @@ const DashboardContent = () => {
   // Render the current tab page dynamically
   const renderActivePage = () => {
     switch (activeTab) {
-      case 'overview': return <Overview setActiveTab={setActiveTab} />;
+      case 'overview': return <Overview setActiveTab={setActiveTab} setSelectedCameraId={setSelectedCameraId} />;
       case 'map': return <SurveillanceMap setActiveTab={setActiveTab} setSelectedCameraId={setSelectedCameraId} />;
       case 'health': return <CameraHealth />;
       case 'live': return <LiveAnalytics selectedCameraId={selectedCameraId} setSelectedCameraId={setSelectedCameraId} />;
@@ -85,7 +85,7 @@ const DashboardContent = () => {
       case 'predictions': return <Predictions />;
       case 'reports': return <Reports />;
       case 'settings': return <Settings />;
-      default: return <Overview setActiveTab={setActiveTab} />;
+      default: return <Overview setActiveTab={setActiveTab} setSelectedCameraId={setSelectedCameraId} />;
     }
   };
 
@@ -223,7 +223,9 @@ const DashboardContent = () => {
 
         {/* Active sub-page content body */}
         <main className="flex-1 overflow-y-auto bg-[#070B16] p-6 lg:p-8">
-          {renderActivePage()}
+          <PageErrorBoundary resetKey={activeTab}>
+            {renderActivePage()}
+          </PageErrorBoundary>
         </main>
       </div>
 
@@ -323,6 +325,41 @@ const DashboardContent = () => {
     </div>
   );
 };
+
+class PageErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="glass-panel p-8 rounded-2xl border border-rose-500/20 text-center max-w-lg mx-auto mt-12">
+          <h3 className="text-sm font-bold text-rose-400 uppercase tracking-wider">View Error</h3>
+          <p className="text-xs text-slate-400 mt-2">{this.state.message}</p>
+          <button
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+          >
+            Retry View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const App = () => {
   return (

@@ -71,7 +71,7 @@ const Login = () => {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="rahulpoona58@gmail.com"
+                  placeholder="owner@traffic.local"
                   className="w-full bg-[#0E1428] border border-brand-border/10 rounded-xl py-3 pl-11 pr-4 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 transition-all"
                   required
                 />

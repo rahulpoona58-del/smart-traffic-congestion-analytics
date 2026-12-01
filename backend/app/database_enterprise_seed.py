@@ -1,7 +1,6 @@
 import os
 import sys
 import random
-import time
 from datetime import datetime, timedelta
 import psycopg2
 from psycopg2.extras import execute_values
@@ -156,18 +155,21 @@ def seed_enterprise_data():
     batch_count = 0
     total_inserted = 0
     
-    # 12-month calendar loop
-    for day in range(365):
+    # 12-month calendar loop (inclusive of today)
+    now_ts = datetime.now()
+    for day in range(366):
         current_date = start_time + timedelta(days=day)
         is_weekend = current_date.weekday() in (5, 6) # Sat/Sun
         month = current_date.month
         
-        # Seasonal factors: Monsoon season (June to September) in India slows down speeds, increases congestion
+        # Seasonal factors: Monsoon season (June to September) slows down speeds, increases congestion
         is_monsoon = month in (6, 7, 8, 9)
         
         # 6 daily intervals (0, 4, 8, 12, 16, 20)
         for hour in [0, 4, 8, 12, 16, 20]:
             timestamp = current_date.replace(hour=hour, minute=0, second=0, microsecond=0)
+            if timestamp > now_ts:
+                continue
             
             # Determine base volumes based on hour
             # Peak hours: 8 AM, 12 PM, 4 PM, 8 PM (mapped to intervals)

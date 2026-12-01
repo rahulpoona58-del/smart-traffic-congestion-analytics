@@ -10,7 +10,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libglib2.0-0 \
-    libgthread-2.0-0 \
+    libgthread-2.0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements from backend folder and install
@@ -20,8 +20,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend codebase
 COPY backend/ /app/
 
-# Copy AI modules from root context into python path
+# Copy AI modules and database SQL files from root context
 COPY ai_models/ /app/ai_models/
+COPY database/ /app/database/
 
 # Expose default Flask port
 EXPOSE 5000

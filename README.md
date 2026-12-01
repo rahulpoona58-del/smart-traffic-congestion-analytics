@@ -1,138 +1,212 @@
 # Smart Traffic Congestion Analytics Platform (TRAFFIC.AI)
 
-TRAFFIC.AI is an enterprise-grade, microservice-ready Smart Traffic Congestion Analytics Platform. The system utilizes vehicle detection (YOLOv8 / Simulated Fallback), Passenger Car Unit (PCU) congestion indexing, LSTM density forecasting, Webster-based traffic light cycle timing optimization, and spatial OpenCV heatmaps to coordinate smart junctions.
+A full-stack urban traffic monitoring and analytics platform combining a Flask REST + WebSocket backend, PostgreSQL telemetry storage, Redis rate-throttling (with database fallback), modular Python traffic-analysis pipelines, and a React + Tailwind CSS operations dashboard.
 
 ---
 
-## 🏗️ Architecture
+## Purpose
 
-The platform operates as a multi-tier microservice architecture:
-- **Database Layer**: PostgreSQL 15 (Stores system registry, historical traffic logs, camera parameters, prediction trends, incidents, and PDF exports index).
-- **Caching Layer**: Redis 7 (Throttles database traffic logging rates and stores temporary session flags).
-- **Backend API**: Python Flask serving REST routes and Socket.IO WebSocket broadcasts. Handles database pooling via psycopg2, encryption via bcrypt, JWT tokens via Flask-JWT-Extended, and ReportLab PDF document compilation.
-- **AI Analytics Layer**: Modular Python processors (YOLOv8, PCU density engine, PyTorch LSTM predictor, OpenCV JET heatmap generator, Webster timing optimizer, and trajectory incident anomaly trackers).
-- **Frontend Client**: React Single Page Application utilizing Vite, Tailwind CSS, Axios defaults, Recharts vector plotting, and Leaflet OpenStreetMap pins.
+Urban traffic control centers need a unified interface to monitor intersection load, track anomalies, tune traffic signal phases, forecast near-term congestion, and generate audit reports. TRAFFIC.AI implements that end-to-end workflow with transparent separation between live model inference (YOLOv8 / PyTorch LSTM) and deterministic/diurnal simulation fallbacks when GPU weights or live RTSP camera feeds are unavailable.
 
 ---
 
-## 🚦 Features
+## Features
 
-1. **YOLO Vehicle Detection (Simulated Fallback)**: Detects and counts cars, motorcycles/bikes, buses, commercial trucks, and auto-rickshaws. Falls back to a diurnal hour model if OpenCV libraries are missing or weights cannot run.
-2. **Passenger Car Unit (PCU) Density Engine**: Dynamically calculates traffic density based on configurable PCU multipliers.
-3. **Congestion Classification**: Maps scores into `LOW`, `MEDIUM`, `HIGH`, or `CRITICAL` levels based on density thresholds.
-4. **LSTM Autoregressive Forecasting**: Generates traffic density forecasts for +15m, +30m, +60m, and +1440m horizons. Dynamically flags and falls back to a diurnal double-Gaussian model if historical data points are sparse.
-5. **Webster Traffic Signal Optimization**: Evaluates traffic volume, saturation flow, and density levels to recommend optimal green times, cycle lengths, and estimated delay savings.
-6. **Incident Telemetry Tracking**: Automatically detects stopped vehicles (breakdowns), directional wrong-side driving, and sudden velocity rate changes.
-7. **OpenCV JET Thermal Heatmaps**: Injects JET thermal colormaps to output base64 data URIs.
-8. **Automated PDF & Excel Exporters**: Generates professional PDF audit reports and Excel sheets with Openpyxl.
+- **Role-Based Authentication**: `bcrypt` password hashing and JWT session tokens (`Flask-JWT-Extended`) separating read/operational views (`operator`) from node management, model retraining, and audit exports (`owner`).
+- **Executive Command Overview**: Real-time WebSocket (`Socket.IO`) and HTTP telemetry displaying congestion index, average network speed, bottlenecks, active alerts, camera stream health, historical corridor trend charts, and vehicle modal split composition.
+- **Smart City Surveillance Map**: Interactive Leaflet/OpenStreetMap canvas plotting 50 Bangalore junction coordinates color-coded by congestion load (`green`, `amber`, `red`, `gray` offline) with zone filtering and an inspector side panel.
+- **Live Camera Stream Analytics & Heatmaps**: Per-camera vehicle counts (`car`, `bike`, `bus`, `truck`, `rickshaw`), OpenCV Gaussian-blurred `COLORMAP_JET` thermal heatmaps, explicit `SIMULATION MODE` indicator when simulated, and live Webster-adapted signal phase countdowns.
+- **Traffic Density & Signal Optimization**: Configurable Passenger Car Unit (PCU) congestion scoring (`low`, `medium`, `high`, `critical`) paired with Webster-adapted green-time, cycle-length, and delay-reduction calculations.
+- **Congestion Forecasting**: Multi-horizon forecasts (`+15m`, `+30m`, `+60m`, `+1440m`) using either a normalized PyTorch LSTM trained with chronological 80/20 splitting or a clearly labeled `DiurnalCyclicalFallback` curve.
+- **Incident Command Center**: Filterable alert history (`accident`, `wrong_side`, `stopped_vehicle`, `camera_offline`, `sudden_congestion`, `ambulance_detection`), severity triage, alert simulation trigger, and one-click resolution.
+- **Automated Audit Exports**: On-demand ReportLab PDF audit reports and multi-sheet Excel (`.xlsx`) / CSV exports backed by PostgreSQL queries.
 
 ---
 
-## ⚙️ Environment Variables
+## Technology Stack
 
-A template file is available at `.env.example`. Create a `.env` file in the project root:
+- **Backend**: Python 3.10+, Flask 3.0, Flask-SocketIO (threading async mode), Flask-JWT-Extended, Flask-CORS, bcrypt, ReportLab, Pandas, OpenPyXL
+- **AI / Computer Vision / Analytics**: NumPy, OpenCV (`opencv-python-headless`), PyTorch (optional for LSTM training/inference), Ultralytics YOLOv8 (optional for live object tracking)
+- **Database & Cache**: PostgreSQL 15 (`psycopg2-binary` `ThreadedConnectionPool`), Redis 7 (optional; automatic PostgreSQL timestamp throttling fallback when Redis is offline)
+- **Frontend**: React 18, Vite 5, Tailwind CSS 3, Recharts, Axios, Socket.IO Client, Lucide Icons, Leaflet (OpenStreetMap tiles)
+- **Testing & Containerization**: `pytest`, `verify_project.py`, Docker & Docker Compose
 
-```bash
-# Security
-SECRET_KEY=super-secret-traffic-key-change-in-prod
-JWT_SECRET_KEY=jwt-secret-key-traffic-token
+---
 
-# Connectivity (Use 'localhost' for local running, 'db'/'redis' for Docker)
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/traffic
-REDIS_URL=redis://localhost:6379/0
+## Dataset & Data Source
 
-# Default Credentials
-OWNER_EMAIL=rahulpoona58@gmail.com
-OWNER_PASSWORD=Rahul@123
+No external proprietary city feed is bundled in the repository. Two reproducible PostgreSQL data sources are provided:
 
-# AI Parameters
-SIMULATION_MODE=True
-VITE_API_URL=http://localhost:5000
+1. **Baseline Seed (`database/seed.sql`)**: Automatically applied on an empty database during startup. Seeds 5 Bangalore junction cameras, 24 hours of hourly traffic logs, sample alerts, and baseline prediction rows.
+2. **Enterprise Generator (`backend/app/database_enterprise_seed.py`)**: Seeds 50 geolocated Bangalore intersections across 5 zones (`Central`, `North`, `South`, `East`, `West`) along with 12 months of diurnal/monsoon/weekend-adjusted traffic telemetry (~109,500 records) and historical alerts.
+
+---
+
+## Methodology
+
+1. **Vehicle Detection & Classification**: `YOLODetector` runs `ultralytics` YOLOv8 tracking when `SIMULATION_MODE=False` and dependencies are present; otherwise it generates diurnal camera-profiled detections with persistent `track_id` values and clearly tags responses as simulated.
+2. **PCU Density Scoring**: `TrafficDensityEngine` computes weighted Passenger Car Units (`car=1.0`, `bike=0.5`, `rickshaw=1.0`, `bus=3.0`, `truck=3.0`, configurable via environment variables) against junction capacity (`30.0` PCUs) and classifies congestion into `low` (<30%), `medium` (30–60%), `high` (60–80%), and `critical` (>=80%).
+3. **Signal Timing Optimization**: `SmartSignalOptimizer` scales green phase duration between `15s` and `95s` based on current density and heavy-vehicle (`bus`/`truck`) priority boost, estimating phase split percentages and idle-delay reduction.
+4. **Incident Detection**: `IncidentDetector` tracks consecutive bounding-box centroids for stationary vehicles, negative `dy` lane reversals for counter-flow movement, and rapid density spikes (`>= +25%` within 5 minutes).
+5. **Forecasting**: `LSTMPredictor` normalizes density series to `[0, 1]`, splits chronologically (`80%` train / `20%` validation before windowing to avoid leakage), evaluates validation `MAE` and `RMSE`, persists model weights, and falls back to a double-Gaussian diurnal curve when `SIMULATION_MODE=True` or fewer than 12 historical points exist.
+
+---
+
+## Project Structure
+
+```text
+traffic/
+├── ai_models/
+│   ├── density_engine.py          # Configurable PCU density & congestion classifier
+│   ├── heatmap_generator.py       # OpenCV JET thermal heatmap generator
+│   ├── incident_detector.py       # Trajectory & rate-of-change incident tracker
+│   ├── lstm_predictor.py          # PyTorch LSTM + DiurnalCyclicalFallback forecaster
+│   ├── signal_optimizer.py        # Webster-adapted green-time & delay optimizer
+│   └── yolo_detector.py           # YOLOv8 detector wrapper + diurnal simulator
+├── backend/
+│   ├── app/
+│   │   ├── routes/                # analytics, assistant, cameras, predictions, reports
+│   │   ├── __init__.py            # Flask app factory, /health, Socket.IO broadcaster
+│   │   ├── auth.py                # JWT auth, bcrypt login, owner RBAC, user CRUD
+│   │   ├── config.py              # Environment config & PCU weights
+│   │   ├── database.py            # Threaded PG pool & schema/seed bootstrapper
+│   │   └── database_enterprise_seed.py
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   └── run.py
+├── database/
+│   ├── schema.sql                 # PostgreSQL schema & indexes
+│   └── seed.sql                   # Baseline schema-aligned seed data
+├── frontend/
+│   ├── src/
+│   │   ├── context/AuthContext.jsx
+│   │   ├── pages/                 # Overview, SurveillanceMap, CameraHealth, LiveAnalytics,
+│   │   │                          # IncidentCommand, CameraManagement, Predictions, Reports, Settings, Login
+│   │   └── App.jsx
+│   ├── Dockerfile
+│   └── package.json
+├── tests/
+│   ├── test_ai_modules.py         # Unit tests for AI/analytics & LSTM training/eval
+│   ├── test_backend_api.py        # Flask API, JWT, RBAC & CRUD integration tests
+│   └── test_sql_schema.py         # Schema vs seed consistency validation
+├── .env.example
+├── docker-compose.yml
+└── verify_project.py              # End-to-end environment & API verification runner
 ```
 
 ---
 
-## 📦 Installation
+## Setup Instructions
 
-Ensure Python 3.10+ and Node.js 18+ are installed.
+### Prerequisites
 
-1. **Clone the repository** and navigate to the directory.
-2. **Install Backend Dependencies**:
+- Python 3.10+
+- Node.js 18+ and npm
+- PostgreSQL 15+ running locally (or Docker Desktop for containerized startup)
+- Redis 7+ (optional locally; backend falls back to PostgreSQL throttling if Redis is unavailable)
+
+### Environment Variables
+
+Copy `.env.example` to `.env` in the project root and set your own credentials/secrets:
+
+```bash
+cp .env.example .env
+```
+
+Key variables:
+
+| Variable | Description | Default |
+| :--- | :--- | :--- |
+| `SECRET_KEY` | Flask session secret key | Dev fallback (override in prod) |
+| `JWT_SECRET_KEY` | JWT HS256 signing key (>= 32 chars) | Dev fallback (override in prod) |
+| `DATABASE_URL` | PostgreSQL connection string | `postgresql://postgres:postgres@localhost:5432/traffic` |
+| `REDIS_URL` | Redis connection string | `redis://localhost:6379/0` |
+| `OWNER_EMAIL` | Bootstrap owner email | `owner@traffic.local` |
+| `OWNER_PASSWORD` | Bootstrap owner password | `change-this-owner-password` |
+| `SIMULATION_MODE` | `True` uses simulated detections/fallback forecasts | `True` |
+| `VITE_API_URL` | Frontend API base URL | `http://localhost:5000` |
+
+### Install Dependencies
+
+```bash
+pip install -r backend/requirements.txt
+cd frontend && npm install && cd ..
+```
+
+---
+
+## How to Run It
+
+### Option 1: Run Locally
+
+1. Ensure PostgreSQL is running and reachable at `DATABASE_URL`.
+2. (Optional) Populate the 50-camera, 12-month dataset:
    ```bash
-   cd backend
-   pip install -r requirements.txt
-   cd ..
+   python backend/app/database_enterprise_seed.py
    ```
-3. **Install Frontend Dependencies**:
+3. Start the Flask + Socket.IO API server:
    ```bash
-   cd frontend
-   npm install
-   cd ..
+   python -u backend/run.py
    ```
+4. In a second terminal, start the Vite React client:
+   ```bash
+   cd frontend && npm run dev
+   ```
+5. Open `http://localhost:5173` and sign in with the `OWNER_EMAIL` and `OWNER_PASSWORD` configured in your `.env`.
 
----
-
-## 💻 Run Locally
-
-### 1. Boot Storage Layers
-Ensure PostgreSQL is running locally on port 5432 and contains a database named `traffic` (or default credentials that allow the schema compiler to create it).
-
-### 2. Start the Backend API
-```bash
-py -u backend/run.py
-```
-*Backend initializes connection pools, runs migrations, seeds 50 cameras with 100k+ historical rows, and listens on `http://localhost:5000`.*
-
-### 3. Start the Frontend Dev Server
-```bash
-cd frontend
-npm run dev
-```
-*Frontend client mounts components on `http://localhost:5173`.*
-
----
-
-## 🐳 Run with Docker
-
-The entire platform is fully containerized. Initialize and build all services with:
+### Option 2: Run with Docker Compose
 
 ```bash
 docker compose up --build
 ```
-- PostgreSQL healthcheck runs database checks.
-- Redis healthcheck verifies CLI ping.
-- Backend runs on `http://localhost:5000` after storage layers are healthy.
-- Frontend mounts on `http://localhost:5173` after backend health check passes.
+
+- **Frontend**: `http://localhost:5173`
+- **Backend `/health`**: `http://localhost:5000/health`
 
 ---
 
-## 🧪 Testing & Verification
+## Testing
 
-Run the automated verification suite to execute tests for database connection, Redis, auth JWT, AI algorithms, and frontend build:
+Run the automated `pytest` suite (unit tests + live PostgreSQL API/RBAC integration tests):
 
 ```bash
-py verify_project.py
+python -m pytest -v
+```
+
+Run the full-stack diagnostic script (requires backend running on port `5000` and PostgreSQL running):
+
+```bash
+python verify_project.py
+```
+
+Build the frontend production bundle:
+
+```bash
+cd frontend && npm run build
 ```
 
 ---
 
-## 📋 Demo Workflow
+## Results
 
-1. Open `http://localhost:5173` in a web browser.
-2. Log in using owner credentials:
-   - **Email**: `rahulpoona58@gmail.com`
-   - **Password**: `Rahul@123`
-3. **Overview Dashboard**: Renders overall KPI counts, active alarms, and historical hourly graphs. Real-time updates ticker via WebSocket broadcasts.
-4. **Live stream workstation**: View individual CAM-01 counts, stream overlays, and Webster signal timer countdowns.
-5. **Surveillance Map**: View the Leaflet OpenStreetMap displaying geolocated camera pins. Click a pin to load splits, speeds, and ping health stats.
-6. **Incident Command**: Check real-time alarms. Click "Simulate Alert" to broadcast events, filter types, or resolve incidents.
-7. **PDF Exporter**: Navigate to PDF reports tab, click "Compile Audit PDF" to generate and download reports.
+- `python -m pytest -v -W error::UserWarning`: **13 passed** with zero warnings (AI detection/PCU/Webster/incident/heatmap/LSTM unit tests, SQL schema/seed validation, `/health`, JWT auth, RBAC enforcement, camera CRUD, analytics, forecasting, and CSV/Excel exports).
+- `python verify_project.py` (with backend running against local PostgreSQL): **PROJECT STATUS: PASS** across Database, Redis fallback, Backend, Authentication, Vehicle Analytics, Forecasting, Signal Optimization, and Frontend Build.
+- `npm run build` (Vite 5.4.21): compiled production bundle (`dist/`) with exit code `0`.
 
 ---
 
-## ⚠️ Known Limitations
+## Limitations
 
-- **YOLOv8 Execution**: In environments lacking CUDA GPUs or without `ultralytics` installed, the detector runs in Simulation Mode, generating simulated bounding box frames.
-- **LSTM Forecasting**: Neural autoregressive forecasting falls back to cyclical diurnal expectation equations if sequence lengths are shorter than 12 interval samples.
-- **Redis Connection**: If Redis is offline, the backend falls back to logging rate throttles inside PostgreSQL tables.
-- **Docker Compose**: Requires the Docker engine to be installed and active on the host OS.
+- **Simulation Mode Default**: Without live RTSP video streams and `ultralytics` YOLOv8 installed, vehicle counts and bounding boxes run in simulation mode (clearly badged in the UI and returned as `is_simulated: true`).
+- **PyTorch Optional Dependency**: `torch` is commented out in `backend/requirements.txt` to keep container builds lightweight; when absent or when `SIMULATION_MODE=True`, forecasting uses `DiurnalCyclicalFallback`.
+- **Single-Host Docker Verification**: `docker compose config` syntax validated cleanly, while container build/startup requires an active Docker Engine daemon on the host.
+- **No Automated Video Upload Route**: Frame inference runs on simulated camera streams or direct Python calls to `YOLODetector.detect()`.
+
+---
+
+## Future Improvements
+
+- Add an RTSP/video-file ingestion worker to process real camera feeds asynchronously via Celery/Redis queues.
+- Integrate a dedicated camera/video upload UI endpoint for testing custom MP4 clips with `YOLODetector`.
+- Add Alembic versioned migrations for production schema evolution.
+- Add React component tests (Vitest / Playwright) alongside the Python `pytest` suite.

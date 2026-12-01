@@ -1,60 +1,35 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
-import { 
-  Settings2, 
-  User, 
-  Server, 
-  Sliders, 
-  CheckCircle,
-  ToggleLeft,
-  ToggleRight,
+import {
+  Settings2,
+  User,
+  Server,
+  Sliders,
   Shield,
-  Activity
+  Activity,
+  AlertOctagon
 } from 'lucide-react';
 
 const Settings = () => {
   const { user } = useAuth();
-  const [simulationMode, setSimulationMode] = useState(true);
-  const [systemStats, setSystemStats] = useState(null);
+  const [healthData, setHealthData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [success, setSuccess] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    // Query backend health endpoint to fetch simulation state
     axios.get('/health')
       .then(res => {
-        setSimulationMode(res.data.simulation_mode);
-        
-        // Mock standard hardware diagnostics for enterprise analytics dashboard
-        setSystemStats({
-          version: 'v1.0.4-stable',
-          uptime: '14 days, 6 hours',
-          cpu: '18%',
-          memory: '1.2 GB / 4.0 GB',
-          activeDbConnections: '3',
-          cacheClient: 'Redis v7.0 (Active)',
-          gpuAccelerator: 'NVIDIA CUDA 12.1 (Offline - Simulation Mode Enabled)'
-        });
+        setHealthData(res.data);
+        setError('');
         setLoading(false);
       })
       .catch(err => {
         console.error("Health query failed:", err);
+        setError('Unable to reach backend /health diagnostic endpoint.');
         setLoading(false);
       });
   }, []);
-
-  const handleToggleSimulation = () => {
-    setSuccess('');
-    // Normally, this endpoint would toggle a database value or system variable.
-    // In our robust platform, we can simulate the toggle state locally and update
-    // our cached flags.
-    setSimulationMode(prev => {
-      const next = !prev;
-      setSuccess(`AI core model switched to ${next ? 'cyclical SIMULATION mode' : 'live GPU PRODUCTION mode'}.`);
-      return next;
-    });
-  };
 
   if (loading) {
     return (
@@ -67,84 +42,82 @@ const Settings = () => {
     );
   }
 
+  const sys = healthData?.system || {};
+
   return (
     <div className="space-y-6">
-      
-      {/* Header section */}
+
       <div className="flex items-center justify-between border-b border-brand-border/10 pb-5">
         <div className="flex items-center gap-3">
           <Settings2 className="text-indigo-400" />
           <div>
             <h1 className="text-xl font-bold text-white tracking-tight">System Configurations</h1>
-            <p className="text-xs text-slate-400">Manage surveillance parameters, user settings, and hardware diagnostics</p>
+            <p className="text-xs text-slate-400">Live runtime parameters, user role details, and backend health status</p>
           </div>
         </div>
       </div>
 
-      {success && (
-        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center gap-2">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-          {success}
+      {error && (
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-semibold flex items-center gap-2">
+          <AlertOctagon size={16} />
+          {error}
         </div>
       )}
 
-      {/* Main Configurations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        
-        {/* Left Column: AI Parameters Controls */}
-        <div className="glass-panel p-6 rounded-2xl border border-white/5 shadow-xl flex flex-col justify-between min-h-[300px]">
+
+        <div className="glass-panel p-6 rounded-2xl border border-white/5 shadow-xl flex flex-col justify-between min-h-[260px]">
           <div>
             <div className="flex items-center gap-2 mb-4">
               <Sliders className="text-indigo-400" />
-              <h2 className="text-md font-bold text-white leading-none">AI Processors</h2>
+              <h2 className="text-md font-bold text-white leading-none">AI Pipeline Mode</h2>
             </div>
             <p className="text-xs text-slate-400 font-medium leading-relaxed mb-6">
-              Establish how the analytics engine handles camera frames and forecasts. In Simulation Mode, deep learning weight sizes are lightened for fast execution.
+              Runtime inference mode is configured via the backend <code className="text-indigo-300">SIMULATION_MODE</code> environment variable.
             </p>
 
-            <div className="space-y-5">
-              
-              {/* Simulation Mode Switch */}
+            <div className="space-y-4 text-xs">
               <div className="p-4 rounded-xl bg-slate-900/50 border border-brand-border/10 flex items-center justify-between">
                 <div>
-                  <span className="text-xs font-bold text-slate-200 block">Surveillance Simulation Mode</span>
-                  <span className="text-[10px] text-slate-400 font-medium block mt-0.5">Mock feed telemetry coordinates & cycles</span>
+                  <span className="font-bold text-slate-200 block">Execution Mode</span>
+                  <span className="text-[10px] text-slate-400 font-medium block mt-0.5">Reported by backend /health</span>
                 </div>
-                <button
-                  onClick={handleToggleSimulation}
-                  className="text-indigo-400 hover:text-indigo-300 transition-colors"
-                >
-                  {simulationMode ? (
-                    <ToggleRight size={38} className="text-indigo-500" />
-                  ) : (
-                    <ToggleLeft size={38} className="text-slate-600" />
-                  )}
-                </button>
+                <span className={`px-3 py-1 rounded-lg font-extrabold text-[10px] uppercase ${healthData?.simulation_mode ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'}`}>
+                  {healthData?.simulation_mode ? 'Simulation Mode' : 'Model Inference'}
+                </span>
               </div>
 
-              {/* Confidence limits */}
-              <div className="space-y-2">
-                <div className="flex justify-between text-xs font-semibold text-slate-300">
-                  <span>YOLOv8 Detection Threshold</span>
-                  <span className="font-mono">0.65 (65%)</span>
+              <div className="grid grid-cols-3 gap-2 text-center font-mono text-[10px]">
+                <div className="p-2.5 rounded-lg bg-slate-900/50 border border-brand-border/10">
+                  <span className="text-slate-500 block font-sans">OpenCV</span>
+                  <span className={sys.has_opencv ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {sys.has_opencv ? 'Installed' : 'Missing'}
+                  </span>
                 </div>
-                <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
-                  <div className="h-full rounded-full bg-indigo-600" style={{ width: '65%' }}></div>
+                <div className="p-2.5 rounded-lg bg-slate-900/50 border border-brand-border/10">
+                  <span className="text-slate-500 block font-sans">PyTorch</span>
+                  <span className={sys.has_torch ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {sys.has_torch ? 'Installed' : 'Fallback'}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900/50 border border-brand-border/10">
+                  <span className="text-slate-500 block font-sans">Ultralytics</span>
+                  <span className={sys.has_yolo ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                    {sys.has_yolo ? 'Installed' : 'Simulated'}
+                  </span>
                 </div>
               </div>
-
             </div>
           </div>
         </div>
 
-        {/* Right Column: User details */}
-        <div className="glass-panel p-6 rounded-2xl border border-white/5 shadow-xl flex flex-col justify-between min-h-[300px]">
+        <div className="glass-panel p-6 rounded-2xl border border-white/5 shadow-xl flex flex-col justify-between min-h-[260px]">
           <div>
             <div className="flex items-center gap-2 mb-4">
               <User className="text-indigo-400" />
               <h2 className="text-md font-bold text-white leading-none">Security Profile Details</h2>
             </div>
-            
+
             <div className="space-y-4 text-xs font-semibold text-slate-300">
               <div className="p-4 rounded-xl bg-slate-900/50 border border-brand-border/10 flex items-center gap-3">
                 <span className="p-2.5 rounded-lg bg-indigo-600/10 text-indigo-400 border border-indigo-500/20">
@@ -170,32 +143,35 @@ const Settings = () => {
           </div>
         </div>
 
-        {/* Core Hardware Metrics details (Span across full width on MD) */}
         <div className="md:col-span-2 glass-panel p-6 rounded-2xl border border-white/5 shadow-xl">
           <div className="flex items-center gap-2 mb-4">
-            <Server className="text-indigo-400 animate-pulse" />
-            <h2 className="text-md font-bold text-white leading-none">System Diagnostics & Hardware Indicators</h2>
+            <Server className="text-indigo-400" />
+            <h2 className="text-md font-bold text-white leading-none">Live Backend Service Diagnostics</h2>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-semibold font-mono text-slate-300 mt-2">
             <div className="p-3 rounded-xl bg-slate-900/50 border border-brand-border/10">
-              <span className="text-slate-500 block font-sans mb-1">Telemetry Uptime</span>
-              <span>{systemStats?.uptime}</span>
+              <span className="text-slate-500 block font-sans mb-1">PostgreSQL</span>
+              <span className={healthData?.database === 'healthy' ? 'text-emerald-400' : 'text-rose-400'}>
+                {healthData?.database || 'unknown'}
+              </span>
             </div>
             <div className="p-3 rounded-xl bg-slate-900/50 border border-brand-border/10">
-              <span className="text-slate-500 block font-sans mb-1">Server Core CPU</span>
+              <span className="text-slate-500 block font-sans mb-1">Redis Cache</span>
+              <span className={healthData?.redis === 'healthy' ? 'text-emerald-400' : 'text-amber-400'}>
+                {healthData?.redis || 'unknown'}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-900/50 border border-brand-border/10">
+              <span className="text-slate-500 block font-sans mb-1">Python Runtime</span>
               <div className="flex items-center gap-2">
-                <Activity size={12} className="text-emerald-500 shrink-0" />
-                <span>{systemStats?.cpu}</span>
+                <Activity size={12} className="text-indigo-400 shrink-0" />
+                <span>{sys.python_version ? `v${sys.python_version} (${sys.platform})` : 'N/A'}</span>
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-900/50 border border-brand-border/10">
-              <span className="text-slate-500 block font-sans mb-1">Memory allocation</span>
-              <span>{systemStats?.memory}</span>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-900/50 border border-brand-border/10">
-              <span className="text-slate-500 block font-sans mb-1">System cache</span>
-              <span>{systemStats?.cacheClient}</span>
+              <span className="text-slate-500 block font-sans mb-1">API Memory (RSS)</span>
+              <span>{sys.process_memory_mb != null ? `${sys.process_memory_mb} MB` : 'N/A'}</span>
             </div>
           </div>
         </div>

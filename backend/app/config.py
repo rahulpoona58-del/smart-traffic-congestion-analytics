@@ -1,17 +1,30 @@
 import os
 from datetime import timedelta
+from dotenv import load_dotenv
+
+# Load .env from project root or backend directory if present
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+load_dotenv(os.path.join(_BASE_DIR, ".env"))
+load_dotenv()
+
 
 class Config:
-    # Flask Security
-    SECRET_KEY = os.environ.get("SECRET_KEY", "super-secret-traffic-key-change-in-prod")
-    
-    # JWT Configuration
-    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "jwt-secret-key-traffic-token")
+    # Flask Security (dev-only fallbacks; override via environment variables in production)
+    SECRET_KEY = os.environ.get(
+        "SECRET_KEY",
+        "dev-only-traffic-flask-secret-key-change-in-production",
+    )
+
+    # JWT Configuration (>= 32 bytes to satisfy HS256 key-length recommendations)
+    JWT_SECRET_KEY = os.environ.get(
+        "JWT_SECRET_KEY",
+        "dev-only-traffic-jwt-secret-key-change-in-production-32b",
+    )
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=8)
-    
-    # Owner Configuration Credentials
-    OWNER_EMAIL = os.environ.get("OWNER_EMAIL", "rahulpoona58@gmail.com")
-    OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "Rahul@123")
+
+    # Owner Bootstrap Credentials (override via environment variables / .env)
+    OWNER_EMAIL = os.environ.get("OWNER_EMAIL", "owner@traffic.local")
+    OWNER_PASSWORD = os.environ.get("OWNER_PASSWORD", "change-this-owner-password")
     
     # Database URL (Defaults to Docker Compose PG connection)
     DATABASE_URL = os.environ.get(

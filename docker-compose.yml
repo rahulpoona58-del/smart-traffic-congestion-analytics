@@ -1,14 +1,12 @@
-version: "3.8"
-
 services:
   # 1. PostgreSQL Database
   db:
     image: postgres:15-alpine
     container_name: traffic_db
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: traffic
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-traffic}
     ports:
       - "5432:5432"
     volumes:
@@ -40,16 +38,19 @@ services:
       dockerfile: backend/Dockerfile
     container_name: traffic_backend
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/traffic
-      REDIS_URL: redis://redis:6379/0
-      SECRET_KEY: super-secret-traffic-key-change-in-prod
-      JWT_SECRET_KEY: jwt-secret-key-traffic-token
-      SIMULATION_MODE: "True"
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:postgres@db:5432/traffic}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-traffic-flask-secret-key-change-in-production}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-traffic-jwt-secret-key-change-in-production-32b}
+      OWNER_EMAIL: ${OWNER_EMAIL:-owner@traffic.local}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-change-this-owner-password}
+      SIMULATION_MODE: ${SIMULATION_MODE:-True}
     ports:
       - "5000:5000"
     volumes:
       - ./backend:/app
       - ./ai_models:/app/ai_models
+      - ./database:/app/database
       - uploads:/app/uploads
       - reports:/app/reports
     depends_on:
@@ -63,7 +64,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
 
   # 4. React Vite Frontend Client
   frontend:
@@ -72,7 +73,7 @@ services:
       dockerfile: Dockerfile
     container_name: traffic_frontend
     environment:
-      VITE_API_URL: http://localhost:5000
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:5000}
     ports:
       - "5173:5173"
     volumes:

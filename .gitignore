@@ -25,6 +25,10 @@ coverage.xml
 *,cover
 .hypothesis/
 
+# Model weights & logs
+ai_models/weights/*.pt
+*.log
+
 # Node.js files
 node_modules/
 dist/
@@ -43,6 +47,9 @@ Thumbs.db
 
 # User specific uploads and reports directory content
 uploads/*
+!uploads/heatmaps/
+uploads/heatmaps/*
+!uploads/heatmaps/.gitignore
 !uploads/.gitkeep
 reports/*
 !reports/.gitkeep
