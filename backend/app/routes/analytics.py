@@ -1,18 +1,24 @@
 import logging
+import os
 import random
-import socket
 import time
-import redis
-from flask import Blueprint, jsonify
+import pandas as pd
+from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required
-from app.database import db
-from app.config import Config
+from psycopg2.extras import execute_values
+from werkzeug.utils import secure_filename
 
-from ai_models.yolo_detector import YOLODetector
+from app.auth import role_required
+from app.cache import cache
+from app.config import Config
+from app.database import db
+
+from ai_models.data_validator import validate_and_clean_traffic_df
 from ai_models.density_engine import TrafficDensityEngine
-from ai_models.signal_optimizer import SmartSignalOptimizer
 from ai_models.heatmap_generator import HeatmapGenerator
 from ai_models.incident_detector import IncidentDetector
+from ai_models.signal_optimizer import SmartSignalOptimizer
+from ai_models.yolo_detector import YOLODetector
 
 logger = logging.getLogger("traffic.analytics")
 analytics_bp = Blueprint("analytics", __name__, url_prefix="/api/analytics")
@@ -24,32 +30,16 @@ signal_optimizer = SmartSignalOptimizer()
 heatmap_gen = HeatmapGenerator()
 incident_detector = IncidentDetector()
 
-# Redis Cache Integration (graceful fallback if Redis is down)
-redis_url = Config.REDIS_URL
-try:
-    socket.gethostbyname("redis")
-except socket.gaierror:
-    if "@redis:" in redis_url or "//redis" in redis_url:
-        redis_url = redis_url.replace("@redis:", "@localhost:").replace("//redis", "//localhost")
-
-try:
-    r_client = redis.from_url(redis_url, socket_timeout=1)
-except Exception as e:
-    logger.warning("Redis client initialization failed (%s); falling back to DB throttling.", e)
-    r_client = None
+OVERVIEW_CACHE_KEY = "traffic:overview_stats"
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+ALLOWED_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
 def _should_log_traffic(camera_id):
     """Checks 10-second logging throttle via Redis, falling back to PostgreSQL timestamp check."""
-    cache_key = f"traffic_log_throttle:{camera_id}"
-    if r_client is not None:
-        try:
-            if not r_client.exists(cache_key):
-                r_client.setex(cache_key, 10, "1")
-                return True
-            return False
-        except Exception:
-            pass
+    acquired = cache.acquire_throttle(f"traffic_log_throttle:{camera_id}", ttl=10)
+    if acquired is not None:
+        return acquired
 
     last_log = db.execute_query(
         "SELECT timestamp FROM traffic_data WHERE camera_id = %s ORDER BY timestamp DESC LIMIT 1",
@@ -62,6 +52,11 @@ def _should_log_traffic(camera_id):
 @analytics_bp.route("/overview-stats", methods=["GET"])
 @jwt_required()
 def overview_stats():
+    cached = cache.get_json(OVERVIEW_CACHE_KEY)
+    if cached is not None:
+        cached["cache_hit"] = True
+        return jsonify(cached), 200
+
     cam_rows = db.execute_query(
         "SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'active'), "
         "COALESCE(AVG(uptime) FILTER (WHERE status = 'active'), 0) FROM cameras",
@@ -94,7 +89,7 @@ def overview_stats():
     )
     vehicles_processed = vehicle_rows[0][0] if vehicle_rows else 0
 
-    return jsonify({
+    payload = {
         "total_cameras": int(total_cams or 0),
         "active_cameras": int(active_cams or 0),
         "camera_uptime": round(float(avg_uptime or 0.0), 2),
@@ -103,8 +98,11 @@ def overview_stats():
         "active_alerts": int(active_alerts or 0),
         "vehicles_processed_24h": int(vehicles_processed or 0),
         "average_speed": round(float(avg_speed or 0.0), 1),
-        "is_simulated": (detector.model is None),
-    }), 200
+        "is_simulated": detector.is_simulated,
+        "cache_hit": False,
+    }
+    cache.set_json(OVERVIEW_CACHE_KEY, payload, ttl=Config.REDIS_CACHE_TTL)
+    return jsonify(payload), 200
 
 
 @analytics_bp.route("/live/<int:camera_id>", methods=["GET"])
@@ -145,6 +143,7 @@ def live_analytics(camera_id):
                 "INSERT INTO alerts (camera_id, type, description, severity, status) VALUES (%s, %s, %s, %s, 'active')",
                 (camera_id, inc["type"], inc["description"], inc["severity"]),
             )
+            cache.delete(OVERVIEW_CACHE_KEY)
 
     if _should_log_traffic(camera_id):
         db.execute_non_query(
@@ -197,14 +196,150 @@ def live_analytics(camera_id):
         "active_alerts": alerts_list,
         "average_speed": round(average_speed, 1),
         "incident_flag": incident_flag,
-        "is_simulated": (detector.model is None),
+        "is_simulated": detector.is_simulated,
     }), 200
+
+
+@analytics_bp.route("/analyze-media", methods=["POST"])
+@jwt_required()
+def analyze_media():
+    """
+    Analyzes an uploaded image or video clip via YOLODetector (or simulation fallback),
+    calculates PCU congestion metrics, signal timing, and generates a spatial heatmap.
+    """
+    if "file" not in request.files:
+        return jsonify({"msg": "No media file uploaded"}), 400
+
+    upload = request.files["file"]
+    if not upload or not upload.filename:
+        return jsonify({"msg": "Empty filename"}), 400
+
+    filename = secure_filename(upload.filename)
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS and ext not in ALLOWED_VIDEO_EXTS:
+        return jsonify({"msg": f"Unsupported media type '{ext}'"}), 400
+
+    camera_id = request.form.get("camera_id", type=int) or 1
+    os.makedirs(Config.UPLOAD_FOLDER, exist_ok=True)
+    saved_path = os.path.join(Config.UPLOAD_FOLDER, f"{int(time.time())}_{filename}")
+    upload.save(saved_path)
+
+    try:
+        if ext in ALLOWED_VIDEO_EXTS:
+            vid_res = detector.detect_video(saved_path, camera_id=camera_id)
+            counts = vid_res["last_counts"]
+            detections = vid_res["last_detections"]
+            frames_processed = vid_res["frames_processed"]
+            unique_tracks = vid_res["unique_tracked_vehicles"]
+        else:
+            _, counts, detections = detector.detect(saved_path, camera_id=camera_id, use_tracker=False)
+            frames_processed = 1
+            unique_tracks = len(detections)
+
+        density_info = density_engine.calculate_density(counts)
+        signal_rec = signal_optimizer.optimize_signal(density_info["density_score"], counts, camera_id)
+        heatmap_b64 = heatmap_gen.generate(detections)
+
+        return jsonify({
+            "camera_id": camera_id,
+            "frames_processed": frames_processed,
+            "unique_tracked_vehicles": unique_tracks,
+            "vehicle_counts": counts,
+            "detections": detections,
+            "density": density_info,
+            "signal_recommendation": signal_rec,
+            "heatmap": heatmap_b64,
+            "is_simulated": detector.is_simulated,
+            "data_source": "simulation" if detector.is_simulated else "real_yolo_inference",
+        }), 200
+    except Exception as e:
+        logger.error("Media analysis failed for %s: %s", filename, e)
+        return jsonify({"msg": f"Failed to analyze media: {str(e)}"}), 500
+    finally:
+        if os.path.exists(saved_path):
+            try:
+                os.remove(saved_path)
+            except OSError:
+                pass
+
+
+@analytics_bp.route("/import-csv", methods=["POST"])
+@jwt_required()
+@role_required("owner")
+def import_traffic_csv():
+    """
+    Validates, deduplicates, computes missing PCU metrics, and ingests external traffic CSV rows.
+    """
+    if "file" not in request.files:
+        return jsonify({"msg": "No CSV file uploaded"}), 400
+
+    upload = request.files["file"]
+    if not upload or not upload.filename:
+        return jsonify({"msg": "Empty filename"}), 400
+
+    if os.path.splitext(secure_filename(upload.filename))[1].lower() != ".csv":
+        return jsonify({"msg": "Only .csv files are supported"}), 400
+
+    try:
+        df = pd.read_csv(upload.stream)
+    except Exception as e:
+        return jsonify({"msg": f"Failed to parse CSV: {str(e)}"}), 400
+
+    cam_rows = db.execute_query("SELECT id FROM cameras", fetch=True)
+    valid_ids = {r[0] for r in cam_rows} if cam_rows else set()
+
+    cleaned_df, report = validate_and_clean_traffic_df(df, valid_camera_ids=valid_ids, density_engine=density_engine)
+    if cleaned_df.empty:
+        return jsonify({"msg": "No valid traffic records after validation", "validation": report}), 400
+
+    records = [
+        (
+            int(row["camera_id"]),
+            row["timestamp"].to_pydatetime(),
+            int(row["vehicle_count"]),
+            int(row["car_count"]),
+            int(row["bike_count"]),
+            int(row["bus_count"]),
+            int(row["truck_count"]),
+            int(row["auto_rickshaw_count"]),
+            float(row["congestion_score"]),
+            float(row["average_speed"]),
+            bool(row["incident_flag"]),
+        )
+        for _, row in cleaned_df.iterrows()
+    ]
+
+    conn = db.get_connection()
+    try:
+        with conn.cursor() as cur:
+            execute_values(
+                cur,
+                """
+                INSERT INTO traffic_data (
+                    camera_id, timestamp, vehicle_count, car_count, bike_count, bus_count,
+                    truck_count, auto_rickshaw_count, congestion_score, average_speed, incident_flag
+                ) VALUES %s
+                """,
+                records,
+            )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        logger.error("CSV ingestion DB insert failed: %s", e)
+        return jsonify({"msg": "Failed to insert validated CSV records"}), 500
+    finally:
+        db.put_connection(conn)
+
+    cache.delete(OVERVIEW_CACHE_KEY)
+    return jsonify({
+        "msg": "Traffic CSV validated and ingested successfully",
+        "validation": report,
+    }), 201
 
 
 @analytics_bp.route("/history/<int:camera_id>", methods=["GET"])
 @jwt_required()
 def traffic_history(camera_id):
-    # Fetch the most recent 24 hourly buckets available for this camera
     query = """
         SELECT
             date_trunc('hour', timestamp) AS hr,
@@ -283,6 +418,7 @@ def resolve_alert(alert_id):
 
     try:
         db.execute_non_query("UPDATE alerts SET status = 'resolved' WHERE id = %s", (alert_id,))
+        cache.delete(OVERVIEW_CACHE_KEY)
         return jsonify({"msg": "Alert marked as resolved"}), 200
     except Exception as e:
         logger.error("Failed to resolve alert %s: %s", alert_id, e)
@@ -315,6 +451,7 @@ def simulate_alert():
         res = db.execute_query(insert_query, (camera_id, a_type, desc, severity), fetch=True)
         alert_id = res[0][0]
         timestamp = res[0][1].isoformat() if res[0][1] else None
+        cache.delete(OVERVIEW_CACHE_KEY)
 
         payload = {
             "id": alert_id,

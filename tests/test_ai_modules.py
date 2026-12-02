@@ -29,6 +29,24 @@ def test_yolo_detector_simulation_counts_and_tracks():
         assert "box" in det and len(det["box"]) == 4
 
 
+def test_yolo_detector_real_inference_when_available():
+    from ai_models.yolo_detector import HAS_YOLO
+    weights_path = os.path.join(REPO_ROOT, "ai_models", "weights", "yolov8n.pt")
+    if not HAS_YOLO or not os.path.exists(weights_path):
+        import pytest
+        pytest.skip("ultralytics or yolov8n.pt not present locally")
+
+    detector = YOLODetector(model_path=weights_path, force_simulation=False)
+    assert detector.model is None  # Lazy loading: not loaded until detect() runs
+
+    sample_frame = np.zeros((320, 480, 3), dtype=np.uint8)
+    _, counts, detections = detector.detect(sample_frame, camera_id=1, use_tracker=False)
+    assert detector.is_simulated is False
+    assert detector.model is not None
+    assert set(counts.keys()) == {"car", "bike", "bus", "truck", "rickshaw"}
+    assert isinstance(detections, list)
+
+
 def test_density_engine_pcu_calculation_and_classification():
     weights = {"car": 1.0, "bike": 0.5, "rickshaw": 1.0, "bus": 3.0, "truck": 3.0}
     engine = TrafficDensityEngine(pcu_weights=weights, default_capacity=30.0)

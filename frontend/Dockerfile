@@ -2,8 +2,8 @@ FROM node:18-alpine
 
 WORKDIR /app
 
-# Copy package lock definitions
-COPY package.json .
+# Copy package definitions
+COPY package*.json ./
 
 # Install dependencies
 RUN npm install

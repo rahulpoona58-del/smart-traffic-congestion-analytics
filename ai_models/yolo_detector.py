@@ -1,4 +1,6 @@
+import importlib.util
 import logging
+import os
 import random
 import time
 import numpy as np
@@ -10,61 +12,153 @@ try:
 except ImportError:
     cv2 = None
 
-try:
-    from ultralytics import YOLO
-    HAS_YOLO = True
-except ImportError:
-    YOLO = None
-    HAS_YOLO = False
+HAS_YOLO = importlib.util.find_spec("ultralytics") is not None
+
+
+def _get_default_yolo_settings():
+    try:
+        from app.config import Config
+        return (
+            Config.YOLO_MODEL_PATH,
+            Config.YOLO_CONFIDENCE,
+            Config.YOLO_DEVICE,
+            Config.SIMULATION_MODE,
+        )
+    except Exception:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return (
+            os.environ.get("YOLO_MODEL_PATH", os.path.join(repo_root, "ai_models", "weights", "yolov8n.pt")),
+            float(os.environ.get("YOLO_CONFIDENCE", 0.25)),
+            os.environ.get("YOLO_DEVICE", "auto"),
+            os.environ.get("SIMULATION_MODE", "True").lower() in ("true", "1", "yes"),
+        )
 
 
 class YOLODetector:
-    def __init__(self, model_path="yolov8n.pt", force_simulation=False):
-        self.force_simulation = force_simulation
+    """
+    Vehicle detector using Ultralytics YOLOv8 with lazy weight loading
+    and a clearly separated diurnal Simulation Mode fallback.
+    """
+
+    COCO_VEHICLE_CLASSES = {
+        2: "car",
+        3: "bike",     # COCO class 3 = motorcycle; mapped to 'bike' for schema/UI consistency
+        5: "bus",
+        7: "truck",
+    }
+
+    def __init__(self, model_path=None, confidence=None, device=None, force_simulation=None):
+        def_path, def_conf, def_device, def_sim = _get_default_yolo_settings()
+
+        self.model_path = model_path or def_path
+        self.confidence = float(confidence if confidence is not None else def_conf)
+        self.device = device or def_device
+        self.force_simulation = def_sim if force_simulation is None else bool(force_simulation)
+
         self.model = None
-        self.classes_map = {
-            2: "car",
-            3: "bike",
-            5: "bus",
-            7: "truck",
-        }
+        self._load_attempted = False
+        self.classes_map = dict(self.COCO_VEHICLE_CLASSES)
 
-        if HAS_YOLO and not force_simulation:
-            try:
-                self.model = YOLO(model_path)
-                logger.info("Loaded YOLOv8 model from %s successfully.", model_path)
-            except Exception as e:
-                logger.warning("Error loading YOLO model: %s. Falling back to Simulation Mode.", e)
-                self.model = None
+        if self.force_simulation or not HAS_YOLO:
+            logger.info(
+                "YOLODetector initialized in Simulation Mode (force_simulation=%s, has_ultralytics=%s).",
+                self.force_simulation,
+                HAS_YOLO,
+            )
         else:
-            logger.info("YOLODetector running in Simulation Mode.")
+            logger.info(
+                "YOLODetector configured for lazy YOLOv8 loading (weights=%s, conf=%.2f, device=%s).",
+                self.model_path,
+                self.confidence,
+                self.device,
+            )
 
-    def detect(self, frame_or_path, camera_id=1):
+    def _resolve_device(self):
+        if self.device and self.device != "auto":
+            return self.device
+        try:
+            import torch
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            return "cpu"
+
+    def _load_model(self):
+        """Lazily loads YOLOv8 weights on first real inference call."""
+        if self.model is not None or self._load_attempted or self.force_simulation or not HAS_YOLO:
+            return self.model is not None
+
+        self._load_attempted = True
+        try:
+            from ultralytics import YOLO
+
+            weights_dir = os.path.dirname(self.model_path)
+            if weights_dir:
+                os.makedirs(weights_dir, exist_ok=True)
+
+            self.model = YOLO(self.model_path)
+            resolved_device = self._resolve_device()
+            self.device = resolved_device
+            logger.info("Lazily loaded YOLOv8 model '%s' on device '%s'.", self.model_path, resolved_device)
+            return True
+        except Exception as e:
+            logger.warning("Failed to load YOLOv8 weights (%s); using Simulation Mode fallback.", e)
+            self.model = None
+            return False
+
+    @property
+    def is_simulated(self):
+        return self.force_simulation or not HAS_YOLO or (self._load_attempted and self.model is None)
+
+    def detect(self, frame_or_path, camera_id=1, use_tracker=True):
         """
         Processes an image/frame and returns:
-        1. processed_frame: image with bounding boxes drawn
+        1. processed_frame: numpy array with bounding boxes drawn
         2. vehicle_counts: dict with counts of car, bike, bus, truck, rickshaw
-        3. detections: list of dicts with track_id, class, confidence, and box [x1, y1, x2, y2]
+        3. detections: list of dicts with track_id, class, confidence, box [x1, y1, x2, y2]
         """
-        if cv2 is None or self.model is None:
+        if self.force_simulation or cv2 is None or not HAS_YOLO:
+            return self._simulate_detection(frame_or_path, camera_id)
+
+        if frame_or_path is None:
+            return self._simulate_detection(None, camera_id)
+
+        if not self._load_model():
             return self._simulate_detection(frame_or_path, camera_id)
 
         if isinstance(frame_or_path, str):
             frame = cv2.imread(frame_or_path)
             if frame is None:
                 raise ValueError(f"Could not read image from path: {frame_or_path}")
-        elif frame_or_path is not None:
-            frame = frame_or_path.copy()
         else:
-            return self._simulate_detection(None, camera_id)
+            frame = frame_or_path.copy()
 
         try:
-            # Use model.track when supported so vehicles carry persistent track_ids
-            results = self.model.track(frame, persist=True, verbose=False)[0]
+            results = None
+            if use_tracker:
+                try:
+                    results = self.model.track(
+                        frame,
+                        persist=True,
+                        conf=self.confidence,
+                        device=self._resolve_device(),
+                        verbose=False,
+                    )[0]
+                except Exception as track_err:
+                    logger.debug("YOLO tracker unavailable (%s); falling back to single-frame predict.", track_err)
+
+            if results is None:
+                results = self.model.predict(
+                    frame,
+                    conf=self.confidence,
+                    device=self._resolve_device(),
+                    verbose=False,
+                )[0]
+
             detections = []
             counts = {"car": 0, "bike": 0, "bus": 0, "truck": 0, "rickshaw": 0}
 
-            for idx, r in enumerate(results.boxes):
+            boxes = getattr(results, "boxes", None) or []
+            for idx, r in enumerate(boxes):
                 cls_id = int(r.cls[0].item())
                 conf = float(r.conf[0].item())
 
@@ -84,8 +178,48 @@ class YOLODetector:
 
             return frame, counts, detections
         except Exception as e:
-            logger.warning("YOLO inference failed: %s. Falling back to Simulation Mode.", e)
+            logger.warning("YOLO inference failed (%s); falling back to Simulation Mode.", e)
             return self._simulate_detection(frame_or_path, camera_id)
+
+    def detect_video(self, video_path, camera_id=1, max_frames=30, sample_stride=5):
+        """Processes frames from a video/RTSP stream and aggregates detections."""
+        if cv2 is None:
+            raise RuntimeError("OpenCV is required to process video inputs.")
+
+        cap = cv2.VideoCapture(video_path)
+        if not cap.isOpened():
+            raise ValueError(f"Could not open video source: {video_path}")
+
+        frame_idx = 0
+        processed = 0
+        last_result = None
+        unique_tracks = {}
+        try:
+            while processed < max_frames:
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                if frame_idx % sample_stride == 0:
+                    proc_frame, counts, detections = self.detect(frame, camera_id=camera_id, use_tracker=True)
+                    for det in detections:
+                        unique_tracks[det["track_id"]] = det["class"]
+                    last_result = (proc_frame, counts, detections)
+                    processed += 1
+                frame_idx += 1
+        finally:
+            cap.release()
+
+        if last_result is None:
+            raise ValueError("Video stream contained zero readable frames.")
+
+        return {
+            "frames_processed": processed,
+            "last_frame": last_result[0],
+            "last_counts": last_result[1],
+            "last_detections": last_result[2],
+            "unique_tracked_vehicles": len(unique_tracks),
+            "is_simulated": self.is_simulated,
+        }
 
     def _draw_box(self, frame, box, cls_name, conf):
         colors = {

@@ -1,0 +1,12 @@
+.git
+__pycache__
+*.pyc
+.pytest_cache
+.env
+frontend/node_modules
+frontend/dist
+node_modules
+dist
+uploads/*
+reports/*
+ai_models/weights/*.pt

@@ -2,6 +2,7 @@ import logging
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import jwt_required
 from app.auth import role_required
+from app.cache import cache
 from app.database import db
 
 logger = logging.getLogger("traffic.cameras")
@@ -123,6 +124,7 @@ def add_camera():
 
     try:
         rows = db.execute_query(query, params, fetch=True)
+        cache.delete("traffic:overview_stats")
         return jsonify({"msg": "Camera added successfully", "id": rows[0][0]}), 201
     except Exception as e:
         logger.error("Failed to create camera: %s", e)
@@ -166,6 +168,7 @@ def update_camera(camera_id):
 
     try:
         db.execute_non_query(query, params)
+        cache.delete("traffic:overview_stats")
         return jsonify({"msg": "Camera updated successfully"}), 200
     except Exception as e:
         logger.error("Failed to update camera %s: %s", camera_id, e)
@@ -181,6 +184,7 @@ def delete_camera(camera_id):
 
     try:
         db.execute_non_query("DELETE FROM cameras WHERE id = %s", (camera_id,))
+        cache.delete("traffic:overview_stats")
         return jsonify({"msg": "Camera deleted successfully"}), 200
     except Exception as e:
         logger.error("Failed to delete camera %s: %s", camera_id, e)

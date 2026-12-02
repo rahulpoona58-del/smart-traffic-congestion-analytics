@@ -7,6 +7,7 @@ from flask import Flask, jsonify
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 from flask_socketio import SocketIO
+from app.cache import cache
 from app.config import Config
 from app.database import db
 
@@ -24,7 +25,7 @@ logging.basicConfig(
 logger = logging.getLogger("traffic.api")
 
 # Use threading async_mode so psycopg2 C sockets never deadlock a gevent event loop
-socketio = SocketIO(cors_allowed_origins="*", async_mode="threading")
+socketio = SocketIO(cors_allowed_origins=Config.CORS_ORIGINS, async_mode="threading")
 
 
 def congestion_score_to_level_mapping(score):
@@ -107,9 +108,10 @@ def create_app(config_class=Config, start_broadcaster=True):
     app.config.from_object(config_class)
 
     config_class.init_app(app)
-    CORS(app, resources={r"/api/*": {"origins": "*"}})
+    cors_origins = getattr(config_class, "CORS_ORIGINS", Config.CORS_ORIGINS)
+    CORS(app, resources={r"/api/*": {"origins": cors_origins}, r"/health": {"origins": cors_origins}})
     jwt = JWTManager(app)
-    socketio.init_app(app)
+    socketio.init_app(app, cors_allowed_origins=cors_origins)
 
     @jwt.unauthorized_loader
     def unauthorized_response(callback):
@@ -145,8 +147,6 @@ def create_app(config_class=Config, start_broadcaster=True):
     @app.route("/health", methods=["GET"])
     def health():
         db_status = "unhealthy"
-        redis_status = "offline"
-
         try:
             db_res = db.execute_query("SELECT 1", fetch=True)
             if db_res and db_res[0][0] == 1:
@@ -154,15 +154,7 @@ def create_app(config_class=Config, start_broadcaster=True):
         except Exception as e:
             db_status = f"unhealthy: {str(e)}"
 
-        try:
-            from app.routes.analytics import r_client
-            if r_client is not None:
-                if r_client.ping():
-                    redis_status = "healthy"
-            else:
-                redis_status = "offline (no client)"
-        except Exception as e:
-            redis_status = f"offline ({type(e).__name__})"
+        _, redis_status = cache.ping()
 
         from ai_models.yolo_detector import HAS_YOLO
         from ai_models.heatmap_generator import HAS_OPENCV

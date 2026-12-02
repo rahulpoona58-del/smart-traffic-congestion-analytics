@@ -130,3 +130,30 @@ class TestBackendAPI:
 
         xlsx_exp = client.get("/api/reports/export?scope=daily&format=excel", headers=owner_headers)
         assert xlsx_exp.status_code == 200
+
+        # Test CSV validation endpoint rejects invalid CSV cleanly without corrupting DB
+        import io
+        bad_csv = (io.BytesIO(b"wrong_col\n123\n"), "bad.csv")
+        csv_imp = client.post(
+            "/api/analytics/import-csv",
+            headers=owner_headers,
+            data={"file": bad_csv},
+            content_type="multipart/form-data",
+        )
+        assert csv_imp.status_code == 400
+
+        # Test media analysis endpoint on generated image buffer
+        import cv2
+        import numpy as np
+        img = np.zeros((240, 320, 3), dtype=np.uint8)
+        ok, buf = cv2.imencode(".jpg", img)
+        assert ok
+        media_res = client.post(
+            "/api/analytics/analyze-media",
+            headers=owner_headers,
+            data={"camera_id": str(cam_id), "file": (io.BytesIO(buf.tobytes()), "test.jpg")},
+            content_type="multipart/form-data",
+        )
+        assert media_res.status_code == 200
+        mdata = media_res.get_json()
+        assert "vehicle_counts" in mdata and "heatmap" in mdata and "data_source" in mdata

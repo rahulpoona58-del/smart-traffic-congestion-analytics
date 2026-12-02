@@ -8,12 +8,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-traffic}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d traffic"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-traffic}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -44,7 +44,11 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-traffic-jwt-secret-key-change-in-production-32b}
       OWNER_EMAIL: ${OWNER_EMAIL:-owner@traffic.local}
       OWNER_PASSWORD: ${OWNER_PASSWORD:-change-this-owner-password}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       SIMULATION_MODE: ${SIMULATION_MODE:-True}
+      YOLO_MODEL_PATH: ${YOLO_MODEL_PATH:-/app/ai_models/weights/yolov8n.pt}
+      YOLO_CONFIDENCE: ${YOLO_CONFIDENCE:-0.25}
+      YOLO_DEVICE: ${YOLO_DEVICE:-auto}
     ports:
       - "5000:5000"
     volumes:

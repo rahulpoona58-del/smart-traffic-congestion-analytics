@@ -98,7 +98,10 @@ class DatabaseManager:
         result = None
         try:
             cursor = conn.cursor()
-            cursor.execute(query, params or ())
+            if params is not None:
+                cursor.execute(query, params)
+            else:
+                cursor.execute(query)
 
             if fetch:
                 result = cursor.fetchall()

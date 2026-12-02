@@ -1,66 +1,40 @@
 # Project Verification Test Results: TRAFFIC.AI
 
-This document records the actual test results observed from running `pytest`, `verify_project.py`, `vite build`, and `docker compose config`.
+This document records the actual test results observed across the full stack (Docker Compose, PostgreSQL, Redis, Flask Backend, YOLOv8 & AI modules, and React Frontend).
 
 ---
 
-## Automated Test Commands
+## Verification Commands Executed
 
 ```bash
-python -m pytest -v -W error::UserWarning
-python verify_project.py
+python -B -c "import ast, glob; ..."
+python -B -m pytest -v -W error::UserWarning
+python -B verify_project.py
 cd frontend && npm run build
-docker compose config -q
+docker compose up -d --build
 ```
 
 ---
 
-## Pytest Suite Results (`13 passed in 39.75s`)
+## Observed Results
 
-- `tests/test_ai_modules.py`: 6/6 passed
-  - `test_yolo_detector_simulation_counts_and_tracks`
-  - `test_density_engine_pcu_calculation_and_classification`
-  - `test_signal_optimizer_webster_bounds`
-  - `test_incident_detector_stopped_wrong_side_and_congestion_spike`
-  - `test_heatmap_generator_outputs_valid_base64_jpeg`
-  - `test_lstm_predictor_fallback_and_pytorch_training` (verifies chronological 80/20 split, validation MAE/RMSE, weight persistence, and fallback behavior)
-- `tests/test_backend_api.py`: 5/5 passed against live PostgreSQL
-  - `test_health_endpoint`
-  - `test_auth_me_and_invalid_login`
-  - `test_rbac_blocks_operator_on_owner_routes`
-  - `test_cameras_crud_cycle`
-  - `test_analytics_predictions_and_reports_routes`
-- `tests/test_sql_schema.py`: 2/2 passed
-  - `test_schema_and_seed_files_exist`
-  - `test_seed_references_only_defined_tables_and_columns`
-
----
-
-## End-to-End Verification Script (`verify_project.py`)
-
-```text
-Executing Database Tests...
-[PASS] Database
-Executing Redis Tests...
-[PASS] Redis
-Executing Backend API and Auth Tests...
-[PASS] Backend
-[PASS] Authentication
-Executing AI Pipeline Verification...
-[PASS] Vehicle Analytics
-[PASS] Forecasting
-[PASS] Signal Optimization
-Executing Frontend Build Verification...
-[PASS] Frontend Build
-
---------------------------------------------------
-PROJECT STATUS: PASS
-```
-
----
-
-## Build & Configuration Checks
-
-- **Python Syntax Check**: `21` files parsed cleanly via `ast.parse`.
-- **Frontend Build**: `npm run build` (`vite v5.4.21`) succeeded in `13.24s` (`dist/` generated).
-- **Docker Compose Validation**: `docker compose config -q` exited `0` (note: Docker Desktop daemon was not running on host, so live container runtime startup was not executed in this environment).
+- **Python Syntax Check**: `25` files parsed cleanly via `ast.parse`.
+- **Pytest Suite (`17 passed`)**:
+  - `tests/test_ai_modules.py`: 7/7 passed (including `test_yolo_detector_real_inference_when_available`, simulation tracking, PCU density, Webster optimizer, incident trajectory & spike tracking, OpenCV heatmap, and PyTorch LSTM chronological 80/20 split + MAE/RMSE + weight persistence).
+  - `tests/test_backend_api.py`: 5/5 passed against PostgreSQL (`/health`, JWT auth/invalid login, RBAC 403 check, camera CRUD cycle, analytics/predictions/CSV & Excel exports, CSV validation error handling, and `/api/analytics/analyze-media`).
+  - `tests/test_data_validator.py`: 1/1 passed (duplicate removal, negative/invalid row rejection, PCU backfill).
+  - `tests/test_redis_integration.py`: 2/2 passed (graceful offline fallback AND live Redis JSON serialization, TTL expiry, and atomic throttle against Docker `traffic_redis`).
+  - `tests/test_sql_schema.py`: 2/2 passed (schema & seed consistency).
+- **YOLOv8 Real Inference Check**:
+  - Downloaded official `yolov8n.pt` (6.2 MB) into gitignored `ai_models/weights/yolov8n.pt`.
+  - Ran `YOLODetector(force_simulation=False).detect('bus.jpg', use_tracker=False)` -> `is_simulated: False`, detected `bus` (`confidence: 0.873`, box `[22, 231, 805, 756]`), computed `pcu_total: 3.0`, `density_score: 10.0`, and Webster signal recommendation (`27s` green).
+- **Docker Compose Runtime Verification**:
+  - `traffic_db` (`postgres:15-alpine`), `traffic_redis` (`redis:7-alpine`), `traffic_backend`, and `traffic_frontend` all built and reached `healthy` / running status.
+  - `GET http://127.0.0.1:5000/health` returned `200 OK` with `"database": "healthy"` and `"redis": "healthy"`.
+  - `GET http://127.0.0.1:5173` returned `200 OK`.
+  - `docker compose down` -> `docker compose up -d` verified persistent PostgreSQL `pgdata` volume retained `{'cameras': 5, 'traffic_data': 97}`.
+  - Live `socketio.Client()` received `live_telemetry` event from `http://127.0.0.1:5000`.
+- **End-to-End Script (`verify_project.py`)**:
+  - `PROJECT STATUS: PASS` across Database, Redis, Backend, Authentication, Vehicle Analytics, Forecasting, Signal Optimization, and Frontend Build.
+- **Frontend Production Build (`npm run build`)**:
+  - `vite v5.4.21` built `2373` modules into `frontend/dist/` cleanly with exit code `0`.
